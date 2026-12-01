@@ -44,5 +44,7 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web
+      # GitHub met parfois quelques secondes à rendre le paquet visible au déploiement
+      - run: sleep 15
       - id: deployment
         uses: actions/deploy-pages@v4
