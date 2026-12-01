@@ -1,7 +1,7 @@
 /* Service worker : met l'appli en cache pour qu'elle s'ouvre instantanément.
    Les données de match (ESPN) ne passent jamais par le cache. */
-const VERSION = 'props-live-v1';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/badge-96.png'];
+const VERSION = 'props-live-v2';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'tips.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/badge-96.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

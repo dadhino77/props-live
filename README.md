@@ -5,6 +5,7 @@ Suivi en direct de mes paris joueurs NBA (points, rebonds, passes, combinés…)
 - Valeur actuelle de chaque joueur, ligne pariée, progression, statut du match
 - Pari **validé / perdu / remboursé / annulé** calculé automatiquement
 - Alertes : pari validé ou perdu, 5 fautes, exclusion — même écran éteint pendant les matchs
+- **Conseils du soir** : 10 paliers sélectionnés (projection de chaque joueur, défense adverse, total et écart du match, blessures, forme récente) avec la probabilité, la cote mini à exiger et la cote DraftKings de référence, plus des repères sur les paliers de points des stars
 - Données : API publique d'ESPN (quelques secondes de décalage possibles avec la TV)
 - Les paris restent sur le téléphone, rien n'est envoyé ailleurs
 
@@ -25,7 +26,7 @@ Sans installer l'APK : https://dadhino77.github.io/props-live/ (installable depu
 
 | Dossier | Contenu |
 |---|---|
-| `web/` | L'interface (HTML/CSS/JS sans dépendance). Publiée sur GitHub Pages et embarquée dans l'APK. |
+| `web/` | L'interface (HTML/CSS/JS sans dépendance). `tips.js` = moteur des conseils. Publiée sur GitHub Pages et embarquée dans l'APK. |
 | `android/` | Appli Android en Java : WebView + pont JavaScript, widget, service de suivi en direct, alertes. |
 
 Fonctionnement Android : quand un match sur lequel on a parié est en cours (ou commence dans moins de 10 min), un service au premier plan interroge ESPN toutes les 15 s, met à jour le widget et la notification « Match en cours », puis s'arrête tout seul à la fin des matchs. Un réveil est programmé 5 min avant le prochain coup d'envoi.

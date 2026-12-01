@@ -33,7 +33,15 @@ const ICON = {
   gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.5 7.5 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.5 7.5 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.5 7.5 0 0 0 2.6-1.5l2.4 1 2-3.4z"/></svg>',
   search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>',
   ball: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3v18M5.6 5.6c3 2.6 3 10.2 0 12.8M18.4 5.6c-3 2.6-3 10.2 0 12.8"/></svg>',
+  target: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="0.8"/></svg>',
+  list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>',
 };
+
+// Onglets sous l'en-tête : mes paris suivis / conseils du soir (tips.js)
+const tabsHTML = active => `<nav class="tabs">
+  <button class="${active === 'board' ? 'on' : ''}" data-act="tab-board">${ICON.list}Mes paris</button>
+  <button class="${active === 'tips' ? 'on' : ''}" data-act="tab-tips">${ICON.target}Conseils</button>
+</nav>`;
 
 /* ---------------------------------------------------------------- utils */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -359,6 +367,7 @@ function render() {
   const v = state.view.name;
   if (v === 'games') renderGames();
   else if (v === 'players') renderPlayers(state.view.gameId);
+  else if (v === 'tips') renderTips();
   else renderBoard();
 }
 
@@ -373,6 +382,7 @@ function renderBoard() {
         <button class="icon-btn" data-act="settings" aria-label="Réglages">${ICON.gear}</button>
       </div>
     </header>
+    ${tabsHTML('board')}
     <div id="install-slot"></div>
     <main id="board" class="board"></main>
     <button class="fab" data-act="add" aria-label="Ajouter un pari">${ICON.plus}<span>Ajouter</span></button>`;
@@ -870,6 +880,10 @@ app.addEventListener('click', async e => {
     schedule();
   }
   else if (act === 'settings') openSettings();
+  else if (act === 'tab-tips' && state.view.name !== 'tips') navigate({ name: 'tips' });
+  else if (act === 'tab-board' && state.view.name !== 'board') goBack();
+  else if (act === 'tips-refresh') loadTips(true);
+  else if (act === 'follow') followPick(Number(t.dataset.i), t.dataset.src || 'picks');
   else if (act === 'install' && installEvt) { installEvt.prompt(); installEvt = null; renderInstall(); }
   else if (act === 'widget') { try { ANDROID.pinWidget(); } catch { /* ignore */ } }
   else if (act === 'widget-off') { settings.widgetHintOff = true; saveSettings(); renderInstall(); }

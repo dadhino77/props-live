@@ -278,3 +278,70 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   .cell b { font-size: 12px; }
   .cell small { font-size: 8.5px; }
 }
+
+/* ------------------------------------------------ onglets */
+.tabs { position: sticky; top: calc(61px + env(safe-area-inset-top, 0px)); z-index: 9; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 8px 12px; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
+.tabs button { display: flex; align-items: center; justify-content: center; gap: 7px; padding: 9px 8px; border-radius: 11px; font-weight: 700; font-size: 14.5px; color: var(--muted); }
+.tabs button svg { width: 18px; height: 18px; }
+.tabs button.on { background: var(--s2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
+.tabs button.on svg { color: var(--accent); }
+
+/* ------------------------------------------------ conseils */
+.tips { padding: 12px 12px 0; }
+.tips-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 2px 2px 12px; }
+.tips-head b { display: block; font-size: 17px; }
+.tips-head small { color: var(--muted); font-size: 12.5px; }
+.tips-loading { text-align: center; padding: 48px 20px; color: var(--muted); }
+.tips-loading span { display: block; margin-top: 12px; font-weight: 700; color: var(--text); }
+.tips-loading p { max-width: 320px; margin: 10px auto 0; font-size: 13.5px; }
+.tips-bar { height: 6px; border-radius: 99px; background: var(--s3); overflow: hidden; max-width: 280px; margin: 0 auto; }
+.tips-bar i { display: block; height: 100%; width: 8%; border-radius: inherit; background: var(--accent); transition: width .3s ease; }
+.empty.small { padding: 28px 16px; }
+
+.pick { background: var(--s1); border: 1px solid var(--line); border-radius: 18px; padding: 14px; margin-bottom: 12px; }
+.pick-top { display: flex; align-items: center; gap: 11px; }
+.pick-rank { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12.5px; font-weight: 800; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.pick-top .avatar { width: 46px; height: 46px; }
+.pick-who { flex: 1; min-width: 0; }
+.pick-who b { display: block; font-size: 15.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pick-who small { color: var(--muted); font-size: 12.5px; }
+.pick-proba { text-align: right; }
+.pick-proba b { display: block; font-size: 22px; font-weight: 800; color: var(--won); line-height: 1.05; }
+.pick-proba small { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 700; }
+.pick-bet { margin: 12px 0 10px; padding: 11px 12px; border-radius: 13px; background: var(--bg); border: 1px solid var(--line); }
+.pick-palier { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pick-palier b { font-size: 18px; letter-spacing: -.01em; }
+.stars { color: var(--accent); font-size: 14px; letter-spacing: 1px; }
+.stars i { font-style: normal; color: var(--s3); }
+.pick-odds { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 9px; border-top: 1px solid var(--line); padding-top: 9px; }
+.pick-odds div { text-align: center; }
+.pick-odds div + div { border-left: 1px solid var(--line); }
+.pick-odds small { display: block; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); }
+.pick-odds b { font-size: 16px; }
+.pick-odds b.pos { color: var(--won); }
+.pick-why { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 5px; font-size: 13.2px; color: var(--muted); }
+.pick-why li { position: relative; padding-left: 20px; }
+.pick-why li::before { position: absolute; left: 0; top: 0; font-size: 12px; }
+.pick-why li.ok::before { content: "✔"; color: var(--won); }
+.pick-why li.warn::before { content: "!"; color: var(--warn); font-weight: 900; left: 4px; }
+.pick-why li.info::before { content: "≈"; color: var(--accent); font-weight: 800; }
+.pick-why b { color: var(--text); }
+.tips-method { margin: 4px 2px 12px; color: var(--muted); font-size: 13.5px; }
+.tips-method summary { cursor: pointer; font-weight: 700; color: var(--text); padding: 8px 0; }
+.tips-method p { margin: 6px 0; }
+.tips-warn { background: color-mix(in srgb, var(--warn) 8%, var(--s1)); border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent); border-radius: 14px; padding: 4px 14px; font-size: 13.2px; color: var(--muted); margin-bottom: 18px; }
+.tips-warn b { color: var(--text); }
+.tips-warn .fine { margin: 8px 0 10px; text-align: left; }
+
+.stars-box { background: var(--s1); border: 1px solid var(--line); border-radius: 18px; padding: 14px 12px 6px; margin: 4px 0 14px; }
+.stars-box h3 { margin: 0 2px 4px; font-size: 16px; }
+.stars-box > p { margin: 0 2px 8px; color: var(--muted); font-size: 13px; }
+.star-row { display: flex; align-items: center; gap: 10px; padding: 9px 2px; border-top: 1px solid var(--line); }
+.star-who { flex: 1; min-width: 0; }
+.star-who b { display: block; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.star-who small, .star-bet small { color: var(--muted); font-size: 12px; }
+.star-bet { text-align: right; }
+.star-bet b { display: block; font-size: 15px; }
+.star-bet strong { color: var(--text); }
+.star-add { flex: none; width: 34px; height: 34px; border-radius: 10px; background: var(--s2); color: var(--accent); }
+.star-add:disabled { color: var(--won); background: transparent; }
