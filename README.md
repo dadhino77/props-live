@@ -5,7 +5,7 @@ Suivi en direct de mes paris joueurs NBA (points, rebonds, passes, combinés…)
 - Valeur actuelle de chaque joueur, ligne pariée, progression, statut du match
 - Pari **validé / perdu / remboursé / annulé** calculé automatiquement
 - Alertes : pari validé ou perdu, 5 fautes, exclusion — même écran éteint pendant les matchs
-- **Conseils du soir** : 10 paliers sélectionnés (projection de chaque joueur, défense adverse, total et écart du match, blessures, forme récente) avec la probabilité, la cote mini à exiger et la cote DraftKings de référence, plus des repères sur les paliers de points des stars
+- **Conseils du soir** : 10 paliers sélectionnés (projection de chaque joueur, défense adverse et **défense par poste** recalculée chaque nuit, total et écart du match, blessures, forme récente, mouvement de cote) avec la probabilité, la cote mini à exiger et la cote DraftKings de référence, plus des repères sur les paliers de points des stars
 - **Bilan des conseils** : chaque conseil est enregistré avec sa cote du moment puis vérifié après le match (réussite vs probabilité annoncée, gain pour 1 € par conseil)
 - Données : API publique d'ESPN (quelques secondes de décalage possibles avec la TV)
 - Les paris restent sur le téléphone, rien n'est envoyé ailleurs
@@ -17,7 +17,7 @@ Suivi en direct de mes paris joueurs NBA (points, rebonds, passes, combinés…)
 3. Ouvrir Props Live, accepter les notifications, ajouter ses paris
 4. Ajouter le widget : bandeau « Ajoute le widget » dans l'appli, ou appui long sur l'écran d'accueil → Widgets → Props Live
 
-Pour mettre à jour : installer le nouvel APK par-dessus (les paris sont conservés).
+Mises à jour : depuis la 1.3, l'interface et l'analyse se mettent à jour toutes seules (téléchargées depuis GitHub Pages). Un nouvel APK n'est nécessaire que si le widget ou les notifications changent ; l'appli le signale par un bandeau. Il s'installe par-dessus, les paris sont conservés.
 
 ## Version web
 

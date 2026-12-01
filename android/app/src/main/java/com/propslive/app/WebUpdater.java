@@ -65,10 +65,12 @@ final class WebUpdater {
         running = true;
         Context c = ctx.getApplicationContext();
         new Thread(() -> {
+            boolean ok = false;
             try {
                 String version = Engine.getJSON(REMOTE + "version.json?t=" + now).optString("version", "");
                 String current = Engine.prefs(c).getString("webVersion", "");
-                if (version.isEmpty() || version.equals(current)) return;
+                if (version.isEmpty()) return;
+                if (version.equals(current)) { ok = true; return; }
 
                 File tmp = new File(c.getFilesDir(), "web.tmp");
                 deleteDir(tmp);
@@ -85,10 +87,13 @@ final class WebUpdater {
                 deleteDir(target);
                 if (!tmp.renameTo(target)) return;
                 Engine.prefs(c).edit().putString("webVersion", version).apply();
+                ok = true;
                 if (onUpdated != null) onUpdated.run();
-            } catch (Exception ignored) {
-                // hors ligne, GitHub indisponible… : on réessaiera plus tard
+            } catch (Exception e) {
+                android.util.Log.w("PropsLive", "Mise à jour de l'interface impossible : " + e);
             } finally {
+                // Échec (hors ligne, réseau lent…) : nouvel essai dans 2 min au lieu de 20
+                if (!ok) lastCheck = now - MIN_INTERVAL + 2 * 60_000L;
                 running = false;
             }
         }).start();
