@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Props Live</string>
+    <string name="widget_name">Mes paris NBA</string>
+    <string name="widget_desc">Tes joueurs et leurs points en direct</string>
+</resources>

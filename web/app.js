@@ -1,0 +1,918 @@
+'use strict';
+/* =====================================================================
+   Props Live — suivi en direct de paris joueurs NBA
+   Données : API publique d'ESPN (site.api.espn.com), lisible depuis le
+   navigateur. Les paris sont stockés uniquement sur le téléphone.
+   ===================================================================== */
+
+const API = 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba';
+const IMG = 'https://a.espncdn.com/combiner/i?img=';
+const KEY = { bets: 'pl.bets.v1', cache: 'pl.cache.v1', settings: 'pl.settings.v1' };
+
+const STATS = [
+  { k: 'PTS', label: 'Points', unit: 'pts', def: 19.5, uses: ['PTS'], f: s => s.PTS },
+  { k: 'REB', label: 'Rebonds', unit: 'reb', def: 6.5, uses: ['REB'], f: s => s.REB },
+  { k: 'AST', label: 'Passes déc.', unit: 'pd', def: 4.5, uses: ['AST'], f: s => s.AST },
+  { k: '3PM', label: 'Paniers à 3', unit: 'à 3 pts', def: 1.5, uses: ['3P'], f: s => s.tpm },
+  { k: 'PRA', label: 'Pts+Reb+Pd', unit: 'pts+reb+pd', def: 29.5, uses: ['PTS', 'REB', 'AST'], f: s => s.PTS + s.REB + s.AST },
+  { k: 'PR', label: 'Pts+Reb', unit: 'pts+reb', def: 24.5, uses: ['PTS', 'REB'], f: s => s.PTS + s.REB },
+  { k: 'PA', label: 'Pts+Pd', unit: 'pts+pd', def: 24.5, uses: ['PTS', 'AST'], f: s => s.PTS + s.AST },
+  { k: 'RA', label: 'Reb+Pd', unit: 'reb+pd', def: 10.5, uses: ['REB', 'AST'], f: s => s.REB + s.AST },
+  { k: 'STL', label: 'Interceptions', unit: 'int', def: 0.5, uses: ['STL'], f: s => s.STL },
+  { k: 'BLK', label: 'Contres', unit: 'ctr', def: 0.5, uses: ['BLK'], f: s => s.BLK },
+];
+const STAT = Object.fromEntries(STATS.map(s => [s.k, s]));
+
+const INJ = { 'Out': 'Absent', 'Day-To-Day': 'Incertain', 'Questionable': 'Incertain', 'Doubtful': 'Douteux', 'Probable': 'Probable', 'Suspension': 'Suspendu' };
+const VOID_STATUS = ['STATUS_POSTPONED', 'STATUS_CANCELED', 'STATUS_SUSPENDED', 'STATUS_FORFEIT'];
+
+const ICON = {
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.35-5.65M20 4v5h-5"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.5 7.5 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.5 7.5 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.5 7.5 0 0 0 2.6-1.5l2.4 1 2-3.4z"/></svg>',
+  search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>',
+  ball: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3v18M5.6 5.6c3 2.6 3 10.2 0 12.8M18.4 5.6c-3 2.6-3 10.2 0 12.8"/></svg>',
+};
+
+/* ---------------------------------------------------------------- utils */
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const fmt = n => String(n).replace('.', ',');
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const parseLine = s => {
+  const v = parseFloat(String(s).trim().replace(',', '.'));
+  return Number.isFinite(v) && v >= 0 && v < 200 ? Math.round(v * 10) / 10 : null;
+};
+const headshot = (id, w = 120) => `${IMG}/i/headshots/nba/players/full/${id}.png&w=${w}&h=${Math.round(w * 0.727)}&cquality=60`;
+const logo = (href, w = 56) => {
+  const path = String(href || '').replace(/^https?:\/\/[^/]+/, '');
+  return path ? `${IMG}${path}&w=${w}&h=${w}` : '';
+};
+const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+function kickoff(dateStr) {
+  const d = new Date(dateStr);
+  const time = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const dd = Math.round((startOfDay(d) - startOfDay(new Date())) / 864e5);
+  const day = dd === 0 ? 'Auj.' : dd === 1 ? 'Demain' : dd === -1 ? 'Hier'
+    : d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+  return { day, time };
+}
+const shiftDay = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const dayLabel = iso => {
+  const s = new Date(iso + 'T12:00:00Z').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
+
+async function getJSON(url, ms = 12000) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try {
+    const r = await fetch(url, { signal: ctl.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+
+/* ---------------------------------------------------------------- store */
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+let bets = load(KEY.bets, []);
+let cache = Object.assign({ games: {}, players: {}, injuries: {}, seen: {} }, load(KEY.cache, {}));
+// Dans l'appli Android, ce pont relie l'interface au widget et aux notifications natives.
+const ANDROID = window.PropsAndroid || null;
+// Sur Android les alertes sont actives par défaut (l'autorisation est demandée au 1er lancement).
+let settings = Object.assign({ interval: 15, notif: !!ANDROID, wake: false }, load(KEY.settings, {}));
+
+const syncAndroid = () => { try { ANDROID?.sync(JSON.stringify(bets), JSON.stringify(cache), JSON.stringify(settings)); } catch { /* ignore */ } };
+
+function persist() {
+  const ids = new Set(bets.map(b => b.gameId));
+  for (const part of ['games', 'players', 'injuries']) {
+    for (const id of Object.keys(cache[part])) if (!ids.has(id)) delete cache[part][id];
+  }
+  for (const k of Object.keys(cache.seen)) if (!ids.has(k.split(':')[0])) delete cache.seen[k];
+  localStorage.setItem(KEY.bets, JSON.stringify(bets));
+  localStorage.setItem(KEY.cache, JSON.stringify(cache));
+  syncAndroid();
+}
+const saveSettings = () => { localStorage.setItem(KEY.settings, JSON.stringify(settings)); syncAndroid(); };
+
+// Anti-doublon des alertes : sur Android il est partagé avec le service en arrière-plan.
+const claim = key => {
+  if (ANDROID) { try { return ANDROID.claim(key); } catch { return false; } }
+  if (cache.seen[key]) return false;
+  cache.seen[key] = 1;
+  return true;
+};
+
+/* ---------------------------------------------------------------- ESPN parsing */
+function parseGame(id, comp, status) {
+  const st = status || comp.status;
+  const teams = comp.competitors.map(c => ({
+    id: c.team.id,
+    abbr: c.team.abbreviation,
+    name: c.team.displayName,
+    logo: c.team.logo || c.team.logos?.[0]?.href || '',
+    score: c.score != null && c.score !== '' ? Number(c.score) : null,
+    home: c.homeAway === 'home',
+  })).sort((a, b) => a.home - b.home); // extérieur d'abord : « IND @ CLE »
+  return {
+    id: String(id), date: comp.date,
+    state: st.type.state, sname: st.type.name,
+    period: st.period || 0, clock: st.displayClock || '',
+    teams,
+  };
+}
+
+function parseRow(names, arr) {
+  const at = k => { const i = names.indexOf(k); return i < 0 ? '' : arr[i]; };
+  const n = k => parseInt(at(k), 10) || 0;
+  const pair = k => { const [m, a] = String(at(k) || '0-0').split('-'); return [parseInt(m, 10) || 0, parseInt(a, 10) || 0]; };
+  const [fgm, fga] = pair('FG'), [tpm, tpa] = pair('3PT'), [ftm, fta] = pair('FT');
+  return { MIN: n('MIN'), PTS: n('PTS'), REB: n('REB'), AST: n('AST'), STL: n('STL'), BLK: n('BLK'), TO: n('TO'), PF: n('PF'), fgm, fga, tpm, tpa, ftm, fta };
+}
+
+function parseSummary(d) {
+  const comp = d.header.competitions[0];
+  const game = parseGame(d.header.id, comp, comp.status);
+  const players = {};
+  for (const t of d.boxscore?.players || []) {
+    const s = t.statistics?.[0];
+    if (!s) continue;
+    const names = s.names || s.labels || [];
+    for (const a of s.athletes || []) {
+      players[a.athlete.id] = {
+        on: !!a.active, dnp: !!a.didNotPlay, ej: !!a.ejected,
+        s: a.stats?.length ? parseRow(names, a.stats) : null,
+      };
+    }
+  }
+  const injuries = {};
+  for (const t of d.injuries || []) for (const i of t.injuries || []) if (i.athlete?.id) injuries[i.athlete.id] = i.status;
+  return { game, players, injuries };
+}
+
+/* ---------------------------------------------------------------- bet logic */
+function elapsedMin(g) {
+  if (g.state !== 'in') return g.state === 'post' ? 48 : 0;
+  if (g.sname === 'STATUS_HALFTIME') return 24;
+  let rem = 0;
+  const c = String(g.clock || '0');
+  if (c.includes(':')) { const [m, s] = c.split(':'); rem = (+m || 0) + (+s || 0) / 60; } else rem = (parseFloat(c) || 0) / 60;
+  if (g.sname === 'STATUS_END_PERIOD') rem = 0;
+  const p = g.period || 1;
+  return p <= 4 ? (p - 1) * 12 + (12 - rem) : 48 + (p - 5) * 5 + (5 - rem);
+}
+
+function evaluate(b) {
+  const g = cache.games[b.gameId];
+  const p = cache.players[b.gameId]?.[b.athleteId];
+  const value = p?.s ? STAT[b.stat].f(p.s) : 0;
+  const L = b.line, over = b.side === 'over';
+  const target = Math.floor(L) + 1;   // valeur qu'il faut atteindre pour un « plus de »
+  const maxUnder = Math.ceil(L) - 1;  // valeur max autorisée pour un « moins de »
+  let status;
+  if (!g) status = 'pre';
+  else if (VOID_STATUS.includes(g.sname)) status = 'void';
+  else {
+    const final = g.state === 'post';
+    if (final && (!p || p.dnp || !p.s)) status = 'void';
+    else if (over) status = value > L ? 'won' : final ? (value === L ? 'push' : 'lost') : null;
+    else status = value > L ? 'lost' : final ? (value === L ? 'push' : 'won') : null;
+    if (!status) status = g.state === 'in' ? 'live' : 'pre';
+  }
+  return { value, status, g, p, target, maxUnder };
+}
+
+const anyLive = () => bets.some(b => cache.games[b.gameId]?.state === 'in');
+const isDone = st => ['won', 'lost', 'push', 'void'].includes(st);
+
+/* ---------------------------------------------------------------- live engine */
+const fetchedAt = {};
+const prevValues = {};
+const flashes = {};
+let lastOk = 0, lastErr = false, busy = false, timer = null;
+
+async function refresh(force = false) {
+  if (busy) return;
+  busy = true;
+  try {
+    const now = Date.now();
+    const ids = [...new Set(bets.map(b => b.gameId))];
+    const due = ids.filter(id => {
+      const g = cache.games[id];
+      if (!g) return true;
+      if (g.done) return false;
+      if (force) return true;
+      const last = fetchedAt[id] || 0;
+      if (g.state === 'in') return true;
+      if (g.state === 'post') return now - last > 60e3;
+      const start = new Date(g.date).getTime();
+      return start - now < 3 * 60e3 || now - last > 5 * 60e3; // avant-match : toutes les 5 min, puis en continu
+    });
+    if (!due.length) { if (!lastOk) lastOk = now; lastErr = false; return; }
+
+    const res = await Promise.allSettled(due.map(id => getJSON(`${API}/summary?event=${id}`)));
+    let ok = 0;
+    res.forEach((r, i) => {
+      if (r.status !== 'fulfilled') return;
+      try { applySummary(due[i], parseSummary(r.value)); ok++; fetchedAt[due[i]] = now; } catch (e) { console.warn(e); }
+    });
+    lastErr = ok === 0;
+    if (ok) lastOk = Date.now();
+    detectChanges();
+    persist();
+  } finally {
+    busy = false;
+    if (state.view.name === 'board') renderBoardBody();
+    updateSync();
+  }
+}
+
+function applySummary(id, { game, players, injuries }) {
+  const prev = cache.games[id];
+  if (game.state === 'post') {
+    game.postSince = prev?.postSince || Date.now();
+    const old = Date.now() - new Date(game.date).getTime() > 5 * 3600e3;
+    // On continue à interroger 15 min après la fin (corrections de stats), puis on fige.
+    if (old || Date.now() - game.postSince > 15 * 60e3) game.done = true;
+  }
+  cache.games[id] = game;
+  const wanted = new Set(bets.filter(b => b.gameId === id).map(b => b.athleteId));
+  const keep = cache.players[id] || {};
+  const inj = {};
+  for (const a of wanted) {
+    if (players[a]) keep[a] = players[a];
+    if (injuries[a]) inj[a] = injuries[a];
+  }
+  cache.players[id] = keep;
+  cache.injuries[id] = inj;
+}
+
+function detectChanges() {
+  const now = Date.now();
+  const alerted = new Set();
+  for (const b of bets) {
+    const ev = evaluate(b);
+    const prev = prevValues[b.id];
+    if (prev != null && ev.value > prev) flashes[b.id] = { d: ev.value - prev, until: now + 6000 };
+    prevValues[b.id] = ev.value;
+
+    const g = ev.g;
+    if (!g) continue;
+    const fresh = g.state === 'in' || (g.state === 'post' && !g.done && now - (g.postSince || now) < 10 * 60e3);
+    const st = STAT[b.stat];
+    const line = `${b.side === 'over' ? 'Plus' : 'Moins'} de ${fmt(b.line)} ${st.unit}`;
+    // Résultat du pari (clé identique côté Android : Engine.detect)
+    if (isDone(ev.status) && fresh && claim(`${b.gameId}:${b.id}:${b.stat}${b.side}${fmt(b.line)}:${ev.status}`)) {
+      const t = { won: '✅ Pari validé', lost: '❌ Pari perdu', push: '↩︎ Remboursé', void: '⚪ Pari annulé' }[ev.status];
+      notify(`${t} · ${b.name}`, `${ev.value} ${st.unit} — ${line}`, ev.status);
+    }
+    // Alertes fautes (une seule fois par joueur et par match)
+    const pf = ev.p?.s?.PF || 0;
+    if (g.state === 'in' && !alerted.has(b.athleteId)) {
+      const key5 = `${b.gameId}:${b.athleteId}:f5`, key6 = `${b.gameId}:${b.athleteId}:f6`;
+      if ((pf >= 6 || ev.p?.ej) && claim(key6)) {
+        claim(key5); alerted.add(b.athleteId);
+        notify(`🟥 ${b.name} exclu`, `${pf} fautes · ${ev.p?.s?.PTS ?? 0} pts`, 'lost');
+      } else if (pf === 5 && claim(key5)) {
+        alerted.add(b.athleteId);
+        notify(`⚠️ ${b.name} : 5 fautes`, `Risque d'exclusion · ${ev.p?.s?.PTS ?? 0} pts`, 'warn');
+      }
+    }
+  }
+}
+
+function schedule() {
+  clearTimeout(timer);
+  if (document.hidden && !settings.notif) return; // en arrière-plan sans notifications : pause (économie data/batterie)
+  let ms = settings.interval * 1000;
+  if (!anyLive()) ms = Math.max(ms, 30000);
+  if (document.hidden) ms = Math.max(ms, 30000);
+  timer = setTimeout(async () => { await refresh(); schedule(); }, ms);
+}
+
+/* ---------------------------------------------------------------- notifications & co */
+function toast(html, kind = '') {
+  const box = $('#toasts');
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.innerHTML = html;
+  box.appendChild(el);
+  setTimeout(() => el.classList.add('out'), 4800);
+  setTimeout(() => el.remove(), 5300);
+}
+
+async function notify(title, body, kind) {
+  toast(`<b>${esc(title)}</b><span>${esc(body)}</span>`, kind);
+  if (ANDROID) { // appli ouverte : le bandeau suffit, le service envoie les notifications quand elle est fermée
+    if (settings.notif) try { ANDROID.vibrate(kind); } catch { /* ignore */ }
+    return;
+  }
+  try { navigator.vibrate?.(kind === 'won' ? [80, 60, 80, 60, 180] : [220]); } catch { /* ignore */ }
+  if (settings.notif && 'Notification' in window && Notification.permission === 'granted') {
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      reg?.showNotification(title, { body, icon: 'icons/icon-192.png', badge: 'icons/badge-96.png', tag: title, vibrate: [120, 60, 120] });
+    } catch { /* ignore */ }
+  }
+}
+
+let wakeLock = null;
+async function applyWakeLock() {
+  if (ANDROID) { try { ANDROID.keepScreenOn(!!settings.wake); } catch { /* ignore */ } return; }
+  if (settings.wake && !document.hidden && 'wakeLock' in navigator) {
+    if (!wakeLock) { try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } catch { /* refusé */ } }
+  } else if (wakeLock) { wakeLock.release(); wakeLock = null; }
+}
+
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; renderInstall(); });
+window.addEventListener('appinstalled', () => { installEvt = null; renderInstall(); });
+
+/* ---------------------------------------------------------------- navigation */
+const state = { view: { name: 'board' }, day: null, dayGames: null, q: '', rosters: {}, sheetOpen: false };
+const app = $('#app');
+
+function navigate(view) {
+  const depth = (history.state?.depth || 0) + 1;
+  history.pushState({ v: view, depth }, '');
+  state.view = view;
+  render();
+  window.scrollTo(0, 0);
+}
+function goBack() { if ((history.state?.depth || 0) > 0) history.back(); else { state.view = { name: 'board' }; render(); } }
+function goHome() { const d = history.state?.depth || 0; if (d > 0) history.go(-d); }
+
+window.addEventListener('popstate', e => {
+  const s = e.state || { v: { name: 'board' }, depth: 0 };
+  if (s.sheet && !state.sheetOpen) { history.back(); return; }
+  if (!s.sheet && state.sheetOpen) hideSheet();
+  const changed = JSON.stringify(s.v) !== JSON.stringify(state.view);
+  state.view = s.v;
+  if (changed) render();
+});
+
+function render() {
+  const v = state.view.name;
+  if (v === 'games') renderGames();
+  else if (v === 'players') renderPlayers(state.view.gameId);
+  else renderBoard();
+}
+
+/* ---------------------------------------------------------------- board */
+function renderBoard() {
+  app.innerHTML = `
+    <header class="bar">
+      <div class="brand">${ICON.ball}<span>Props <em>Live</em></span></div>
+      <div class="bar-actions">
+        <span id="sync" class="sync"></span>
+        <button class="icon-btn" data-act="refresh" aria-label="Actualiser">${ICON.refresh}</button>
+        <button class="icon-btn" data-act="settings" aria-label="Réglages">${ICON.gear}</button>
+      </div>
+    </header>
+    <div id="install-slot"></div>
+    <main id="board" class="board"></main>
+    <button class="fab" data-act="add" aria-label="Ajouter un pari">${ICON.plus}<span>Ajouter</span></button>`;
+  renderInstall();
+  renderBoardBody();
+  updateSync();
+}
+
+function renderInstall() {
+  const slot = $('#install-slot');
+  if (!slot) return;
+  if (ANDROID) { // proposer le widget tant qu'il n'est pas posé
+    let show = false;
+    try { show = bets.length > 0 && !settings.widgetHintOff && ANDROID.canPinWidget() && ANDROID.widgetCount() === 0; } catch { /* ignore */ }
+    slot.innerHTML = show ? `<div class="install"><span>Ajoute le widget sur ton écran d'accueil</span><span class="install-actions"><button class="btn small ghost" data-act="widget-off">Plus tard</button><button class="btn small primary" data-act="widget">Ajouter</button></span></div>` : '';
+    return;
+  }
+  slot.innerHTML = installEvt ? `<div class="install"><span>Installe l'app sur ton écran d'accueil</span><button class="btn small" data-act="install">Installer</button></div>` : '';
+}
+
+function renderBoardBody() {
+  const el = $('#board');
+  if (!el) return;
+  $('.fab')?.toggleAttribute('hidden', !bets.length);
+  if (!bets.length) {
+    el.innerHTML = `
+      <div class="empty">
+        <div class="empty-ball">${ICON.ball}</div>
+        <h2>Aucun pari suivi</h2>
+        <p>Ajoute les joueurs sur lesquels tu as parié : leurs stats se mettront à jour en direct pendant le match.</p>
+        <button class="btn primary" data-act="add">${ICON.plus} Ajouter un pari</button>
+      </div>`;
+    return;
+  }
+  const evals = new Map(bets.map(b => [b.id, evaluate(b)]));
+  const groups = {};
+  for (const b of bets) (groups[b.gameId] ||= []).push(b);
+  const rank = { in: 0, pre: 1, post: 2 };
+  const ids = Object.keys(groups).sort((x, y) => {
+    const gx = cache.games[x], gy = cache.games[y];
+    const rx = rank[gx?.state] ?? 1, ry = rank[gy?.state] ?? 1;
+    if (rx !== ry) return rx - ry;
+    const dx = new Date(gx?.date || groups[x][0].date), dy = new Date(gy?.date || groups[y][0].date);
+    return rx === 2 ? dy - dx : dx - dy;
+  });
+
+  const count = { live: 0, pre: 0, won: 0, lost: 0 };
+  for (const ev of evals.values()) if (ev.status in count) count[ev.status]++;
+  const chips = [
+    count.live && `<span class="sum live"><i></i>${count.live} en direct</span>`,
+    count.pre && `<span class="sum pre"><i></i>${count.pre} à venir</span>`,
+    count.won && `<span class="sum won"><i></i>${count.won} validé${count.won > 1 ? 's' : ''}</span>`,
+    count.lost && `<span class="sum lost"><i></i>${count.lost} perdu${count.lost > 1 ? 's' : ''}</span>`,
+  ].filter(Boolean).join('');
+
+  el.innerHTML = `<div class="summary">${chips}</div>` + ids.map(id => {
+    // Paris encore ouverts d'abord, puis validés, remboursés/annulés, perdus
+    const order = { live: 0, pre: 0, won: 1, push: 2, void: 2, lost: 3 };
+    const list = groups[id].slice().sort((a, b) =>
+      order[evals.get(a.id).status] - order[evals.get(b.id).status] || a.name.localeCompare(b.name) || a.created - b.created);
+    const g = cache.games[id];
+    return `<section class="game ${g?.state === 'in' ? 'is-live' : ''}">
+      ${g ? gameHead(g) : `<div class="game-head"><span class="muted">${esc(list[0].matchup)}</span></div>`}
+      <div class="bets">${list.map(b => betCard(b, evals.get(b.id))).join('')}</div>
+    </section>`;
+  }).join('');
+}
+
+function statusHTML(g) {
+  if (VOID_STATUS.includes(g.sname)) return `<span class="gs-final">${g.sname === 'STATUS_POSTPONED' ? 'Reporté' : 'Annulé'}</span>`;
+  if (g.state === 'pre') { const k = kickoff(g.date); return `<span class="gs-pre"><b>${k.time}</b><small>${k.day}</small></span>`; }
+  if (g.state === 'post') return `<span class="gs-final">${g.period > 4 ? 'Terminé (prol.)' : 'Terminé'}</span>`;
+  const per = p => p <= 4 ? `Q${p}` : p === 5 ? 'Prol.' : `Prol. ${p - 4}`;
+  let txt;
+  if (g.sname === 'STATUS_HALFTIME') txt = 'Mi-temps';
+  else if (g.sname === 'STATUS_END_PERIOD') txt = `Fin ${per(g.period)}`;
+  else txt = `${per(g.period)} · ${esc(g.clock)}`;
+  return `<span class="gs-live"><i class="live-dot"></i>${txt}</span>`;
+}
+
+function gameHead(g) {
+  const [a, h] = g.teams;
+  const score = g.state !== 'pre' && a.score != null;
+  const leadA = score && a.score > h.score, leadH = score && h.score > a.score;
+  const margin = score ? Math.abs(a.score - h.score) : 0;
+  const blowout = g.state === 'in' && g.period >= 3 && margin >= 20 ? `<span class="tag warn">Écart ${margin}</span>` : '';
+  return `<div class="game-head">
+    <div class="gh-team ${leadA ? 'lead' : ''}"><img src="${logo(a.logo)}" alt="" loading="lazy"><span class="abbr">${esc(a.abbr)}</span>${score ? `<b class="score">${a.score}</b>` : ''}</div>
+    <div class="gh-mid">${statusHTML(g)}${blowout}</div>
+    <div class="gh-team right ${leadH ? 'lead' : ''}">${score ? `<b class="score">${h.score}</b>` : ''}<span class="abbr">${esc(h.abbr)}</span><img src="${logo(h.logo)}" alt="" loading="lazy"></div>
+  </div>`;
+}
+
+function statCells(b, s) {
+  const uses = new Set(STAT[b.stat].uses);
+  const cells = [
+    ['MIN', 'MIN', s.MIN], ['PTS', 'PTS', s.PTS], ['REB', 'REB', s.REB], ['AST', 'PD', s.AST],
+    ['FG', 'TIRS', `${s.fgm}/${s.fga}`], ['3P', '3PT', `${s.tpm}/${s.tpa}`], ['FT', 'LF', `${s.ftm}/${s.fta}`], ['PF', 'FTES', s.PF],
+  ];
+  if (b.stat === 'STL') cells.splice(6, 1, ['STL', 'INT', s.STL]);
+  if (b.stat === 'BLK') cells.splice(6, 1, ['BLK', 'CTR', s.BLK]);
+  return `<div class="cells">${cells.map(([k, l, v]) => {
+    const cls = [uses.has(k) && 'hl', k === 'PF' && s.PF >= 5 && 'bad', k === 'PF' && s.PF === 4 && 'warn'].filter(Boolean).join(' ');
+    return `<div class="cell ${cls}"><small>${l}</small><b>${v}</b></div>`;
+  }).join('')}</div>`;
+}
+
+function betCard(b, ev) {
+  const st = STAT[b.stat];
+  const { value, status, g, p, target, maxUnder } = ev;
+  const over = b.side === 'over';
+  const s = p?.s;
+  const inj = cache.injuries[b.gameId]?.[b.athleteId];
+
+  // Barre de progression : remplissage jusqu'à la valeur qui fait basculer le pari
+  const goal = over ? target : maxUnder + 1;
+  const pct = Math.max(0, Math.min(100, (value / Math.max(goal, 1)) * 100));
+
+  let note = '';
+  if (status === 'won') note = over ? `Ligne dépassée (+${fmt(Math.round((value - b.line) * 10) / 10)})` : `Resté sous la ligne`;
+  else if (status === 'lost') note = over ? `Il a manqué ${target - value}` : `Ligne dépassée`;
+  else if (status === 'push') note = 'Pile sur la ligne';
+  else if (status === 'void') note = g && VOID_STATUS.includes(g.sname) ? 'Match reporté' : "N'a pas joué";
+  else if (status === 'pre') note = over ? `Objectif : <b>${target}</b> ${st.unit}` : `Max : <b>${maxUnder}</b> ${st.unit}`;
+  else if (over) note = `Encore <b>${target - value}</b> ${st.unit}`;
+  else note = maxUnder - value === 0 ? `<b>À la limite</b>` : `Marge : <b>${maxUnder - value}</b> ${st.unit}`;
+
+  let proj = '';
+  if (status === 'live' && g && g.period <= 4) {
+    const el = elapsedMin(g);
+    if (el >= 6 && el < 48) proj = `<span class="proj">Rythme ≈ ${Math.round(value * 48 / el)}</span>`;
+  }
+
+  const pill = { live: 'En direct', pre: 'À venir', won: 'Validé', lost: 'Perdu', push: 'Remboursé', void: 'Annulé' }[status];
+  const onCourt = g?.state === 'in' && p ? (p.on ? '<span class="court on">● En jeu</span>' : '<span class="court">Banc</span>') : '';
+  const injTag = inj && g?.state !== 'post' ? `<span class="tag ${inj === 'Out' ? 'bad' : 'warn'}">${esc(INJ[inj] || inj)}</span>` : '';
+  const fl = flashes[b.id] && flashes[b.id].until > Date.now() ? flashes[b.id] : null;
+
+  return `<article class="bet st-${status} ${fl ? 'flash' : ''}" data-act="bet" data-id="${esc(b.id)}" tabindex="0">
+    <img class="avatar" src="${headshot(b.athleteId)}" alt="" loading="lazy">
+    <div class="bet-main">
+      <div class="bet-name"><span class="pname">${esc(b.name)}</span><span class="team">${esc(b.teamAbbr)}</span>${onCourt}${injTag}</div>
+      <div class="bet-line">${over ? 'Plus de' : 'Moins de'} <b>${fmt(b.line)}</b> ${esc(st.unit)}</div>
+    </div>
+    <div class="bet-val">
+      ${fl ? `<span class="delta">+${fl.d}</span>` : ''}
+      <span class="val">${value}</span><span class="of">/ ${fmt(b.line)}</span>
+    </div>
+    <div class="bet-bar ${over ? 'over' : 'under'}"><i style="width:${pct}%"></i></div>
+    <div class="bet-foot"><span class="note">${note}</span>${proj}<span class="pill">${pill}</span></div>
+    ${s ? statCells(b, s) : ''}
+  </article>`;
+}
+
+function updateSync() {
+  const el = $('#sync');
+  if (!el) return;
+  if (!bets.length) { el.textContent = ''; return; }
+  const live = anyLive();
+  const sec = lastOk ? Math.round((Date.now() - lastOk) / 1000) : null;
+  el.className = 'sync' + (lastErr ? ' err' : live ? ' live' : '');
+  if (lastErr) el.textContent = navigator.onLine ? 'Connexion…' : 'Hors ligne';
+  else if (sec == null) el.textContent = '…';
+  else if (sec < 5) el.textContent = live ? 'LIVE' : 'À jour';
+  else el.textContent = sec < 60 ? `${sec} s` : `${Math.floor(sec / 60)} min`;
+}
+setInterval(updateSync, 1000);
+
+/* ---------------------------------------------------------------- add: games list */
+async function renderGames() {
+  app.innerHTML = `
+    <header class="bar">
+      <button class="icon-btn" data-act="back" aria-label="Retour">${ICON.back}</button>
+      <div class="bar-title">Ajouter un pari</div>
+    </header>
+    <div class="daynav">
+      <button class="icon-btn" data-act="day" data-d="-1" aria-label="Jour précédent">${ICON.back}</button>
+      <div><b id="daylabel">…</b><small>Heures affichées à l'heure locale</small></div>
+      <button class="icon-btn flip" data-act="day" data-d="1" aria-label="Jour suivant">${ICON.back}</button>
+    </div>
+    <label class="search">${ICON.search}<input id="q" type="search" placeholder="Chercher un joueur dans tous les matchs" autocomplete="off" enterkeyhint="search"></label>
+    <main id="games" class="list"><div class="loading">Chargement des matchs…</div></main>`;
+  const q = $('#q');
+  q.value = state.q;
+  let deb;
+  q.addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(() => { state.q = q.value; renderGameList(); }, 200); });
+  await loadDay(state.day);
+}
+
+async function loadDay(day) {
+  const list = $('#games');
+  try {
+    const d = await getJSON(`${API}/scoreboard${day ? `?dates=${day.replace(/-/g, '')}` : ''}`);
+    state.day = d.day?.date || day;
+    state.dayGames = (d.events || []).map(e => parseGame(e.id, e.competitions[0], e.status));
+  } catch {
+    if (list) list.innerHTML = `<div class="loading err">Impossible de charger les matchs. Vérifie ta connexion.<br><button class="btn small" data-act="retry-day">Réessayer</button></div>`;
+    return;
+  }
+  if (state.view.name !== 'games') return;
+  const lbl = $('#daylabel');
+  if (lbl) lbl.textContent = dayLabel(state.day);
+  renderGameList();
+}
+
+async function renderGameList() {
+  const el = $('#games');
+  if (!el || !state.dayGames) return;
+  const q = norm(state.q).trim();
+  if (q.length >= 2) return renderSearch(el, q);
+  if (!state.dayGames.length) { el.innerHTML = `<div class="loading">Aucun match NBA ce jour-là.</div>`; return; }
+  el.innerHTML = state.dayGames.map(g => {
+    const n = bets.filter(b => b.gameId === g.id).length;
+    const score = g.state !== 'pre';
+    return `<button class="game-row" data-act="game" data-id="${g.id}">
+      <div class="gr-teams">${g.teams.map(t => `
+        <div class="gr-team"><img src="${logo(t.logo, 48)}" alt="" loading="lazy"><span>${esc(t.name)}</span>${score ? `<b>${t.score ?? ''}</b>` : ''}</div>`).join('')}
+      </div>
+      <div class="gr-side">${statusHTML(g)}${n ? `<span class="tag accent">${n} pari${n > 1 ? 's' : ''}</span>` : ''}</div>
+    </button>`;
+  }).join('');
+}
+
+async function getRoster(teamId) {
+  if (state.rosters[teamId]) return state.rosters[teamId];
+  const d = await getJSON(`${API}/teams/${teamId}/roster`);
+  const raw = (d.athletes || []).flatMap(a => (a.items ? a.items : [a]));
+  const list = raw.map(a => ({
+    id: String(a.id), name: a.displayName, last: a.lastName || a.displayName,
+    jersey: a.jersey || '', pos: a.position?.abbreviation || '',
+    inj: a.injuries?.[0]?.status || null, teamId: String(teamId),
+  })).sort((x, y) => x.last.localeCompare(y.last));
+  state.rosters[teamId] = list;
+  return list;
+}
+
+async function renderSearch(el, q) {
+  const teams = state.dayGames.flatMap(g => g.teams.map(t => ({ t, g })));
+  if (teams.some(({ t }) => !state.rosters[t.id])) {
+    el.innerHTML = `<div class="loading">Chargement des effectifs…</div>`;
+    await Promise.allSettled(teams.map(({ t }) => getRoster(t.id)));
+    if (norm(state.q).trim() !== q || state.view.name !== 'games') return;
+  }
+  const hits = [];
+  for (const { t, g } of teams) {
+    for (const p of state.rosters[t.id] || []) if (norm(p.name).includes(q)) hits.push({ p, t, g });
+  }
+  if (!hits.length) { el.innerHTML = `<div class="loading">Aucun joueur trouvé pour « ${esc(state.q)} » ce jour-là.</div>`; return; }
+  el.innerHTML = hits.slice(0, 40).map(({ p, t, g }) => playerRow(p, g, `${esc(t.abbr)} · ${esc(g.teams[0].abbr)} @ ${esc(g.teams[1].abbr)}`)).join('');
+}
+
+function playerRow(p, g, sub) {
+  const n = bets.filter(b => b.gameId === g.id && b.athleteId === p.id).length;
+  const inj = p.inj ? `<span class="tag ${p.inj === 'Out' ? 'bad' : 'warn'}">${esc(INJ[p.inj] || p.inj)}</span>` : '';
+  return `<button class="player-row" data-act="pick" data-aid="${p.id}" data-tid="${p.teamId}" data-gid="${g.id}">
+    <img class="avatar sm" src="${headshot(p.id, 96)}" alt="" loading="lazy">
+    <div class="pr-main"><span class="pname">${esc(p.name)}</span><small>${sub}</small></div>
+    ${inj}${n ? `<span class="tag accent">${n} pari${n > 1 ? 's' : ''}</span>` : ''}
+  </button>`;
+}
+
+/* ---------------------------------------------------------------- add: players of a game */
+function findGame(id) { return state.dayGames?.find(g => g.id === id) || cache.games[id]; }
+
+async function renderPlayers(gameId) {
+  const g = findGame(gameId);
+  if (!g) { goBack(); return; }
+  const [a, h] = g.teams;
+  app.innerHTML = `
+    <header class="bar">
+      <button class="icon-btn" data-act="back" aria-label="Retour">${ICON.back}</button>
+      <div class="bar-title">${esc(a.abbr)} @ ${esc(h.abbr)}</div>
+      <button class="btn small ghost" data-act="home">Terminé</button>
+    </header>
+    <label class="search">${ICON.search}<input id="pq" type="search" placeholder="Filtrer les joueurs" autocomplete="off"></label>
+    <main id="players" class="list"><div class="loading">Chargement des effectifs…</div></main>`;
+  $('#pq').addEventListener('input', renderPlayerList);
+  await Promise.allSettled(g.teams.map(t => getRoster(t.id)));
+  renderPlayerList();
+}
+
+function renderPlayerList() {
+  const el = $('#players');
+  if (!el || state.view.name !== 'players') return;
+  const g = findGame(state.view.gameId);
+  const q = norm($('#pq')?.value || '').trim();
+  el.innerHTML = g.teams.map(t => {
+    const roster = state.rosters[t.id];
+    if (!roster) return `<div class="loading err">Effectif ${esc(t.abbr)} indisponible.</div>`;
+    const list = roster.filter(p => !q || norm(p.name).includes(q));
+    if (!list.length) return '';
+    return `<h3 class="team-title"><img src="${logo(t.logo, 40)}" alt="">${esc(t.name)}</h3>` +
+      list.map(p => playerRow(p, g, [p.jersey && `#${esc(p.jersey)}`, esc(p.pos)].filter(Boolean).join(' · '))).join('');
+  }).join('') || `<div class="loading">Aucun joueur.</div>`;
+}
+
+/* ---------------------------------------------------------------- sheets */
+function showSheet(html) {
+  const bd = $('#sheet-backdrop'), sh = $('#sheet');
+  sh.innerHTML = `<div class="grip"></div>${html}`;
+  bd.hidden = false;
+  requestAnimationFrame(() => bd.classList.add('open'));
+  if (!state.sheetOpen) history.pushState({ v: state.view, depth: (history.state?.depth || 0) + 1, sheet: true }, '');
+  state.sheetOpen = true;
+}
+function hideSheet() {
+  const bd = $('#sheet-backdrop');
+  state.sheetOpen = false;
+  bd.classList.remove('open');
+  setTimeout(() => { if (!state.sheetOpen) bd.hidden = true; }, 220);
+}
+function closeSheet() { if (history.state?.sheet) history.back(); else hideSheet(); }
+
+$('#sheet-backdrop').addEventListener('click', e => { if (e.target.id === 'sheet-backdrop') closeSheet(); });
+
+function openBetSheet({ bet, player, game }) {
+  const editing = !!bet;
+  const d = editing ? { ...bet } : { stat: 'PTS', side: 'over', line: '' };
+  const g = editing ? cache.games[bet.gameId] : game;
+  const name = editing ? bet.name : player.name;
+  const aid = editing ? bet.athleteId : player.id;
+  const teamAbbr = editing ? bet.teamAbbr : g.teams.find(t => t.id === player.teamId)?.abbr;
+  const matchup = g ? `${g.teams[0].abbr} @ ${g.teams[1].abbr}` : bet.matchup;
+  const k = kickoff(g?.date || bet.date);
+
+  let current = '';
+  if (editing) {
+    const ev = evaluate(bet);
+    if (ev.p?.s) current = statCells(bet, ev.p.s);
+  }
+
+  showSheet(`
+    <div class="sheet-player">
+      <img class="avatar" src="${headshot(aid)}" alt="">
+      <div><b>${esc(name)}</b><small>${esc(teamAbbr || '')} · ${esc(matchup)} · ${k.day} ${k.time}</small></div>
+    </div>
+    ${current}
+    <div class="field-label">Statistique</div>
+    <div class="chips" id="f-stat">${STATS.map(s => `<button type="button" class="chip ${d.stat === s.k ? 'on' : ''}" data-v="${s.k}">${s.label}</button>`).join('')}</div>
+    <div class="field-label">Pari</div>
+    <div class="seg" id="f-side">
+      <button type="button" class="${d.side === 'over' ? 'on' : ''}" data-v="over">Plus de</button>
+      <button type="button" class="${d.side === 'under' ? 'on' : ''}" data-v="under">Moins de</button>
+    </div>
+    <div class="field-label">Ligne</div>
+    <div class="stepper">
+      <button type="button" data-step="-1" aria-label="Moins 1">−</button>
+      <input id="f-line" inputmode="decimal" autocomplete="off" placeholder="${fmt(STAT[d.stat].def)}" value="${d.line !== '' ? fmt(d.line) : ''}">
+      <button type="button" data-step="1" aria-label="Plus 1">+</button>
+    </div>
+    <div class="preview" id="f-preview"></div>
+    <button class="btn primary block" id="f-save">${editing ? 'Enregistrer' : 'Ajouter le pari'}</button>
+    ${editing ? `<button class="btn danger block ghost" id="f-del">Supprimer ce pari</button>` : ''}
+  `);
+
+  const sh = $('#sheet');
+  const lineIn = $('#f-line', sh);
+  const preview = () => {
+    const L = parseLine(lineIn.value);
+    const st = STAT[d.stat];
+    $('#f-preview', sh).innerHTML = L == null ? '' :
+      `${esc(name)} · <b>${d.side === 'over' ? 'Plus' : 'Moins'} de ${fmt(L)} ${esc(st.unit)}</b>`;
+    $('#f-save', sh).disabled = L == null;
+  };
+  sh.querySelectorAll('#f-stat .chip').forEach(c => c.addEventListener('click', () => {
+    d.stat = c.dataset.v;
+    sh.querySelectorAll('#f-stat .chip').forEach(x => x.classList.toggle('on', x === c));
+    lineIn.placeholder = fmt(STAT[d.stat].def);
+    preview();
+  }));
+  sh.querySelectorAll('#f-side button').forEach(c => c.addEventListener('click', () => {
+    d.side = c.dataset.v;
+    sh.querySelectorAll('#f-side button').forEach(x => x.classList.toggle('on', x === c));
+    preview();
+  }));
+  sh.querySelectorAll('[data-step]').forEach(btn => btn.addEventListener('click', () => {
+    const cur = parseLine(lineIn.value);
+    const base = cur == null ? STAT[d.stat].def : cur + Number(btn.dataset.step);
+    lineIn.value = fmt(Math.max(0.5, base));
+    preview();
+  }));
+  lineIn.addEventListener('input', preview);
+  lineIn.addEventListener('keydown', e => { if (e.key === 'Enter') $('#f-save', sh).click(); });
+  preview();
+
+  $('#f-save', sh).addEventListener('click', () => {
+    const L = parseLine(lineIn.value);
+    if (L == null) return;
+    if (editing) {
+      Object.assign(bet, { stat: d.stat, side: d.side, line: L, n: {} });
+      persist();
+      closeSheet();
+      renderBoardBody();
+      toast('<b>Pari modifié</b>');
+      return;
+    }
+    const nb = {
+      id: uid(), gameId: g.id, date: g.date, matchup,
+      athleteId: aid, name, teamId: player.teamId, teamAbbr,
+      stat: d.stat, side: d.side, line: L, created: Date.now(), n: {},
+    };
+    bets.push(nb);
+    if (!cache.games[g.id]) cache.games[g.id] = { ...g };
+    persist();
+    closeSheet();
+    toast(`<b>Pari ajouté ✓</b><span>${esc(name)} · ${d.side === 'over' ? 'Plus' : 'Moins'} de ${fmt(L)} ${esc(STAT[d.stat].unit)}</span>`, 'won');
+    if (state.view.name === 'players') renderPlayerList(); else renderGameList();
+    refresh(true).then(schedule);
+  });
+
+  if (editing) {
+    $('#f-del', sh).addEventListener('click', () => {
+      bets = bets.filter(b => b.id !== bet.id);
+      persist();
+      closeSheet();
+      renderBoardBody();
+      toast('<b>Pari supprimé</b>');
+    });
+  }
+}
+
+function openSettings() {
+  const done = bets.filter(b => isDone(evaluate(b).status)).length;
+  let perm = 'Notification' in window ? Notification.permission : 'unsupported';
+  let canWidget = false;
+  if (ANDROID) {
+    try { perm = ANDROID.notifStatus(); canWidget = ANDROID.canPinWidget(); } catch { /* ignore */ }
+  }
+  const denied = ANDROID ? 'Bloquées : touche pour ouvrir les réglages Android.' : 'Bloquées dans les réglages du navigateur.';
+  showSheet(`
+    <h3 class="sheet-title">Réglages</h3>
+    <div class="setting">
+      <div><b>Actualisation en direct</b><small>Plus c'est court, plus ça consomme de data.</small></div>
+      <div class="seg small" id="s-int">${[10, 15, 30, 60].map(v => `<button type="button" class="${settings.interval === v ? 'on' : ''}" data-v="${v}">${v} s</button>`).join('')}</div>
+    </div>
+    <label class="setting row">
+      <div><b>Notifications</b><small>${perm === 'denied' ? denied : perm === 'unsupported' ? 'Non disponibles sur ce navigateur.' : 'Pari validé ou perdu, 5 fautes, exclusion.'}</small></div>
+      <span class="switch"><input type="checkbox" id="s-notif" ${settings.notif && perm === 'granted' ? 'checked' : ''} ${(perm === 'denied' && !ANDROID) || perm === 'unsupported' ? 'disabled' : ''}><i></i></span>
+    </label>
+    <label class="setting row">
+      <div><b>Garder l'écran allumé</b><small>Tant que l'app est ouverte.</small></div>
+      <span class="switch"><input type="checkbox" id="s-wake" ${settings.wake ? 'checked' : ''} ${ANDROID || 'wakeLock' in navigator ? '' : 'disabled'}><i></i></span>
+    </label>
+    ${canWidget ? `<button class="btn ghost block" id="s-widget">Ajouter le widget à l'écran d'accueil</button>` : ''}
+    <button class="btn ghost block" id="s-clear" ${done ? '' : 'disabled'}>Retirer les paris terminés${done ? ` (${done})` : ''}</button>
+    <button class="btn danger ghost block" id="s-all" ${bets.length ? '' : 'disabled'}>Tout effacer</button>
+    <p class="fine">Données : ESPN. Le direct peut avoir quelques secondes de décalage avec la TV. Tes paris restent sur ce téléphone.</p>
+  `);
+  const sh = $('#sheet');
+  sh.querySelectorAll('#s-int button').forEach(b => b.addEventListener('click', () => {
+    settings.interval = Number(b.dataset.v); saveSettings();
+    sh.querySelectorAll('#s-int button').forEach(x => x.classList.toggle('on', x === b));
+    schedule();
+  }));
+  $('#s-widget', sh)?.addEventListener('click', () => { try { ANDROID.pinWidget(); } catch { /* ignore */ } });
+  $('#s-notif', sh).addEventListener('change', async e => {
+    if (ANDROID) {
+      if (!e.target.checked) { settings.notif = false; saveSettings(); return; }
+      if (perm === 'granted') { settings.notif = true; saveSettings(); return; }
+      e.target.checked = false; // activé quand Android aura répondu (window.__androidNotif)
+      if (perm === 'denied') ANDROID.openNotifSettings(); else ANDROID.requestNotif();
+      return;
+    }
+    if (e.target.checked) {
+      const p = await Notification.requestPermission();
+      settings.notif = p === 'granted';
+      e.target.checked = settings.notif;
+      if (settings.notif) notify('Notifications activées', 'Tu seras prévenu quand un pari est validé ou perdu.', 'won');
+    } else settings.notif = false;
+    saveSettings();
+  });
+  $('#s-wake', sh).addEventListener('change', e => { settings.wake = e.target.checked; saveSettings(); applyWakeLock(); });
+  $('#s-clear', sh).addEventListener('click', () => {
+    bets = bets.filter(b => !isDone(evaluate(b).status));
+    persist(); closeSheet(); renderBoardBody();
+  });
+  $('#s-all', sh).addEventListener('click', () => {
+    if (!confirm('Supprimer tous les paris suivis ?')) return;
+    bets = []; persist(); closeSheet(); renderBoardBody();
+  });
+}
+
+/* ---------------------------------------------------------------- events */
+app.addEventListener('click', async e => {
+  const t = e.target.closest('[data-act]');
+  if (!t) return;
+  const act = t.dataset.act;
+  if (act === 'add') { state.q = ''; navigate({ name: 'games' }); }
+  else if (act === 'back') goBack();
+  else if (act === 'home') goHome();
+  else if (act === 'refresh') {
+    t.classList.add('spin');
+    await refresh(true);
+    setTimeout(() => t.classList.remove('spin'), 400);
+    schedule();
+  }
+  else if (act === 'settings') openSettings();
+  else if (act === 'install' && installEvt) { installEvt.prompt(); installEvt = null; renderInstall(); }
+  else if (act === 'widget') { try { ANDROID.pinWidget(); } catch { /* ignore */ } }
+  else if (act === 'widget-off') { settings.widgetHintOff = true; saveSettings(); renderInstall(); }
+  else if (act === 'day') {
+    state.day = shiftDay(state.day, Number(t.dataset.d));
+    $('#daylabel').textContent = dayLabel(state.day);
+    $('#games').innerHTML = '<div class="loading">Chargement des matchs…</div>';
+    loadDay(state.day);
+  }
+  else if (act === 'retry-day') loadDay(state.day);
+  else if (act === 'game') navigate({ name: 'players', gameId: t.dataset.id });
+  else if (act === 'pick') {
+    const g = findGame(t.dataset.gid);
+    const p = state.rosters[t.dataset.tid]?.find(x => x.id === t.dataset.aid);
+    if (g && p) openBetSheet({ player: p, game: g });
+  }
+  else if (act === 'bet') {
+    const b = bets.find(x => x.id === t.dataset.id);
+    if (b) openBetSheet({ bet: b });
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  applyWakeLock();
+  if (!document.hidden) refresh().then(schedule);
+  else schedule();
+});
+window.addEventListener('online', () => refresh(true).then(schedule));
+
+/* ---------------------------------------------------------------- boot */
+history.replaceState({ v: { name: 'board' }, depth: 0 }, '');
+for (const b of bets) prevValues[b.id] = evaluate(b).value;
+render();
+refresh(true).then(schedule);
+applyWakeLock();
+if (ANDROID) {
+  // Retour au premier plan : données fraîches + bandeau widget à jour
+  window.__androidResume = () => { renderInstall(); refresh().then(schedule); };
+  // Réponse à la demande d'autorisation des notifications
+  window.__androidNotif = ok => {
+    settings.notif = !!ok; saveSettings();
+    const sw = $('#s-notif'); if (sw) sw.checked = !!ok;
+    if (ok) toast('<b>Notifications activées</b><span>Tu seras prévenu même appli fermée.</span>', 'won');
+  };
+  syncAndroid();
+} else if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

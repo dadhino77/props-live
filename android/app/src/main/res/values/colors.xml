@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#0A0C0F</color>
+    <color name="surface">#12161B</color>
+    <color name="line">#262D37</color>
+    <color name="text">#EEF2F6</color>
+    <color name="muted">#8B95A4</color>
+    <color name="dim">#5E6775</color>
+    <color name="accent">#FF7A1A</color>
+    <color name="won">#2FD47A</color>
+    <color name="lost">#FF5C63</color>
+</resources>

@@ -1,0 +1,42 @@
+# Props Live
+
+Suivi en direct de mes paris joueurs NBA (points, rebonds, passes, combinés…), avec un **widget Android** pour l'écran d'accueil.
+
+- Valeur actuelle de chaque joueur, ligne pariée, progression, statut du match
+- Pari **validé / perdu / remboursé / annulé** calculé automatiquement
+- Alertes : pari validé ou perdu, 5 fautes, exclusion — même écran éteint pendant les matchs
+- Données : API publique d'ESPN (quelques secondes de décalage possibles avec la TV)
+- Les paris restent sur le téléphone, rien n'est envoyé ailleurs
+
+## Installer sur Android
+
+1. Sur le téléphone, ouvrir **[Télécharger l'APK](https://github.com/dadhino77/props-live/releases/latest/download/props-live.apk)**
+2. Autoriser Chrome à installer des applis inconnues si Android le demande, puis **Installer**
+3. Ouvrir Props Live, accepter les notifications, ajouter ses paris
+4. Ajouter le widget : bandeau « Ajoute le widget » dans l'appli, ou appui long sur l'écran d'accueil → Widgets → Props Live
+
+Pour mettre à jour : installer le nouvel APK par-dessus (les paris sont conservés).
+
+## Version web
+
+Sans installer l'APK : https://dadhino77.github.io/props-live/ (installable depuis Chrome, sans widget).
+
+## Structure
+
+| Dossier | Contenu |
+|---|---|
+| `web/` | L'interface (HTML/CSS/JS sans dépendance). Publiée sur GitHub Pages et embarquée dans l'APK. |
+| `android/` | Appli Android en Java : WebView + pont JavaScript, widget, service de suivi en direct, alertes. |
+
+Fonctionnement Android : quand un match sur lequel on a parié est en cours (ou commence dans moins de 10 min), un service au premier plan interroge ESPN toutes les 15 s, met à jour le widget et la notification « Match en cours », puis s'arrête tout seul à la fin des matchs. Un réveil est programmé 5 min avant le prochain coup d'envoi.
+
+## Compiler l'APK
+
+Prérequis : Android Studio (JDK + SDK 35). La clé de signature n'est **pas** dans le dépôt : `android/keystore.properties` pointe vers le fichier `.jks` gardé en local (sans lui, l'APK est signé avec la clé de debug).
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio1\jbr"
+.\android\gradlew.bat -p android assembleRelease
+```
+
+APK produit : `android/app/build/outputs/apk/release/app-release.apk`

@@ -1,0 +1,13 @@
+# Android : builds, caches, réglages locaux et clé de signature (jamais publiés)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+.idea/
+*.iml
+.DS_Store
