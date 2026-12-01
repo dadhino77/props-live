@@ -6,6 +6,7 @@ Suivi en direct de mes paris joueurs NBA (points, rebonds, passes, combinés…)
 - Pari **validé / perdu / remboursé / annulé** calculé automatiquement
 - Alertes : pari validé ou perdu, 5 fautes, exclusion — même écran éteint pendant les matchs
 - **Conseils du soir** : 10 paliers sélectionnés (projection de chaque joueur, défense adverse, total et écart du match, blessures, forme récente) avec la probabilité, la cote mini à exiger et la cote DraftKings de référence, plus des repères sur les paliers de points des stars
+- **Bilan des conseils** : chaque conseil est enregistré avec sa cote du moment puis vérifié après le match (réussite vs probabilité annoncée, gain pour 1 € par conseil)
 - Données : API publique d'ESPN (quelques secondes de décalage possibles avec la TV)
 - Les paris restent sur le téléphone, rien n'est envoyé ailleurs
 

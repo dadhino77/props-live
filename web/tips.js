@@ -326,10 +326,109 @@ function explain(p) {
   return out;
 }
 
+/* ------------------------------------------------------------------ bilan des conseils */
+// Chaque conseil affiché est enregistré une fois (le premier du soir pour un joueur), avec sa cote
+// et sa probabilité du moment, puis vérifié sur la feuille de match. Rien n'est réécrit après coup.
+const LOG_KEY = 'pl.tipslog.v1';
+const tipsLog = () => load(LOG_KEY, {});
+const saveTipsLog = log => { try { localStorage.setItem(LOG_KEY, JSON.stringify(log)); } catch { /* plein */ } };
+
+function recordPicks(data) {
+  const log = tipsLog();
+  let changed = false;
+  for (const p of data.picks || []) {
+    const key = `${data.day}:${p.aid}`;
+    if (log[key]) continue;
+    log[key] = {
+      day: data.day, at: data.at, aid: p.aid, name: p.name, teamAbbr: p.teamAbbr, oppAbbr: p.oppAbbr, home: p.home,
+      gameId: p.game.id, date: p.game.date, stat: p.stat, k: p.k, o: p.o, p: p.p, result: null, value: null,
+    };
+    changed = true;
+  }
+  if (changed) saveTipsLog(log);
+}
+
+// Vérifie les conseils dont le match devrait être fini (feuille de match ESPN).
+async function settleTips() {
+  const log = tipsLog();
+  const pending = Object.values(log).filter(e => !e.result && Date.now() - new Date(e.date).getTime() > 2.5 * 3600e3);
+  if (!pending.length) return false;
+  let changed = false;
+  await pool([...new Set(pending.map(e => e.gameId))], 3, async id => {
+    const { game, players } = parseSummary(await getJSON(`${API}/summary?event=${id}`));
+    const voidGame = VOID_STATUS.includes(game.sname);
+    if (game.state !== 'post' && !voidGame) return;
+    for (const e of pending.filter(x => x.gameId === id)) {
+      const pl = players[e.aid];
+      if (voidGame || !pl || pl.dnp || !pl.s) e.result = 'void';
+      else { e.value = STAT[e.stat].f(pl.s); e.result = e.value >= e.k ? 'won' : 'lost'; }
+      changed = true;
+    }
+  });
+  if (changed) saveTipsLog(log);
+  return changed;
+}
+
+function tipsRecord() {
+  const all = Object.values(tipsLog());
+  const settled = all.filter(e => e.result === 'won' || e.result === 'lost');
+  const won = settled.filter(e => e.result === 'won').length;
+  const profit = settled.reduce((s, e) => s + (e.result === 'won' ? e.o - 1 : -1), 0);
+  return {
+    all, settled: settled.length, won, lost: settled.length - won,
+    void: all.filter(e => e.result === 'void').length, pending: all.filter(e => !e.result).length,
+    hit: settled.length ? won / settled.length : 0,
+    expected: settled.length ? settled.reduce((s, e) => s + e.p, 0) / settled.length : 0,
+    profit, roi: settled.length ? profit / settled.length : 0,
+    since: all.map(e => e.day).sort()[0],
+  };
+}
+
+const REC_SHORT = { PTS: 'pts', REB: 'reb', AST: 'pd', PRA: 'P+R+P', '3PM': '3pts' };
+const shortDay = iso => new Date(iso + 'T12:00:00Z').toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const euros = v => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2).replace('.', ',')} €`;
+
+function recordSection() {
+  const r = tipsRecord();
+  if (!r.all.length) {
+    return `<section class="record empty-record"><b>Bilan des conseils</b>
+      <p>Il se remplira au fil des soirs : chaque conseil affiché est enregistré avec sa cote, puis vérifié après le match.</p></section>`;
+  }
+  const days = {};
+  for (const e of r.all) (days[e.day] ||= []).push(e);
+  const icon = { won: '✓', lost: '✗', void: '–' };
+  const rows = Object.keys(days).sort().reverse().map(day => {
+    const list = days[day].sort((a, b) => (a.result ? 1 : 0) - (b.result ? 1 : 0) || a.name.localeCompare(b.name));
+    const dayProfit = list.reduce((s, e) => s + (e.result === 'won' ? e.o - 1 : e.result === 'lost' ? -1 : 0), 0);
+    const done = list.some(e => e.result === 'won' || e.result === 'lost');
+    return `<div class="rec-day"><div class="rec-day-head"><b>Nuit du ${shortDay(day)}</b>${done ? `<span class="${dayProfit >= 0 ? 'pos' : 'neg'}">${euros(dayProfit)}</span>` : ''}</div>
+      ${list.map(e => `<div class="rec-row ${e.result || 'pending'}">
+        <span class="rec-ico">${e.result ? icon[e.result] : '⏳'}</span>
+        <span class="rec-name">${esc(e.name)}</span>
+        <span class="rec-bet">${e.k}+ ${REC_SHORT[e.stat] || e.stat} @ ${odd(e.o)}</span>
+        <span class="rec-res">${e.result === 'void' ? 'annulé' : e.result ? `${e.value}` : 'en attente'}</span>
+      </div>`).join('')}</div>`;
+  }).join('');
+  const verdict = r.settled < 30
+    ? `Encore trop tôt pour juger : il faut au moins une centaine de conseils pour séparer la méthode de la chance.`
+    : r.hit >= r.expected - 0.03 ? `La réussite colle aux probabilités annoncées : le modèle est bien calibré.`
+    : `La réussite est en dessous des probabilités annoncées : le modèle est trop optimiste, prudence.`;
+  return `<section class="record">
+    <div class="rec-top"><b>Bilan des conseils</b><small>depuis le ${shortDay(r.since)}</small></div>
+    ${r.settled ? `<div class="rec-kpis">
+      <div><small>Réussite</small><b>${pct(r.hit)}</b><span>attendu ${pct(r.expected)}</span></div>
+      <div><small>Résultat</small><b class="${r.profit >= 0 ? 'pos' : 'neg'}">${euros(r.profit)}</b><span>1 € par conseil</span></div>
+      <div><small>Rentabilité</small><b class="${r.roi >= 0 ? 'pos' : 'neg'}">${r.roi >= 0 ? '+' : ''}${Math.round(r.roi * 100)} %</b><span>${r.won} ✓ · ${r.lost} ✗${r.void ? ` · ${r.void} annulé${r.void > 1 ? 's' : ''}` : ''}</span></div>
+    </div><p class="rec-verdict">${verdict}</p>` : `<p class="rec-verdict">${r.pending} conseil${r.pending > 1 ? 's' : ''} en attente du résultat des matchs.</p>`}
+    <details class="rec-detail"><summary>Voir le détail</summary>${rows}</details>
+    <p class="fine">Calculé aux cotes DraftKings du moment du conseil. Avec des cotes françaises plus basses, le résultat serait moins bon.</p>
+  </section>`;
+}
+
 /* ------------------------------------------------------------------ affichage */
 async function loadTips(force) {
   const cached = load(TIPS_KEY, null);
-  if (!force && cached && Date.now() - cached.at < TIPS_TTL) { tipsState.data = cached; renderTipsBody(); return; }
+  if (!force && cached && Date.now() - cached.at < TIPS_TTL) { tipsState.data = cached; recordPicks(cached); renderTipsBody(); return; }
   if (tipsState.loading) return;
   tipsState.loading = true;
   tipsState.error = null;
@@ -339,6 +438,7 @@ async function loadTips(force) {
     const data = await buildTips((done, total) => { tipsState.progress = [done, total]; renderTipsProgress(); });
     tipsState.data = data;
     try { localStorage.setItem(TIPS_KEY, JSON.stringify(data)); } catch { /* stockage plein : tant pis */ }
+    recordPicks(data);
   } catch (e) {
     tipsState.error = 'Analyse impossible pour le moment. Vérifie ta connexion.';
     tipsState.data = cached;
@@ -359,6 +459,8 @@ function renderTips() {
     ${tabsHTML('tips')}
     <main id="tips" class="tips"></main>`;
   loadTips(false);
+  // Vérifie en arrière-plan les conseils des soirs précédents, puis met le bilan à jour
+  settleTips().then(changed => { if (changed && !tipsState.loading) renderTipsBody(); }).catch(() => {});
 }
 
 function renderTipsProgress() {
@@ -389,7 +491,7 @@ function renderTipsBody() {
     </div>`;
   const body = d.picks.length ? d.picks.map((p, i) => pickCard(p, i)).join('')
     : `<div class="empty small"><p>${d.games ? "Ce soir, aucun palier n'offre assez de valeur par rapport aux cotes. C'est aussi ça, parier en expert : ne pas jouer quand il n'y a rien à prendre." : "Pas de match à venir aujourd'hui. Reviens avant le prochain soir de NBA."}</p></div>`;
-  el.innerHTML = head + body + starsSection(d.stars || []) + tipsFooter();
+  el.innerHTML = head + body + starsSection(d.stars || []) + recordSection() + tipsFooter();
 }
 
 // Repères pour les paris habituels sur les stars : pas forcément de la value, mais la cote juste.
