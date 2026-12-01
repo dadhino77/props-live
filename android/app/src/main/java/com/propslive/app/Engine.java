@@ -43,7 +43,10 @@ final class Engine {
     static final String API = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
     static final String CH_LIVE = "live";
     static final String CH_ALERTS = "alerts";
+    static final String CH_TIPS = "tips";
     static final int NOTIF_LIVE = 1;
+    static final int NOTIF_TIPS = 3;
+    static final String TIPS_URL = "https://dadhino77.github.io/props-live/data/tips.json";
 
     static final int C_ACCENT = 0xFFFF7A1A, C_WON = 0xFF2FD47A, C_LOST = 0xFFFF5C63,
             C_LIVE = 0xFFFF3D4A, C_MUTED = 0xFF8B95A4, C_DIM = 0xFF5E6775;
@@ -509,11 +512,69 @@ final class Engine {
         alerts.setVibrationPattern(new long[]{0, 120, 80, 120});
         nm.createNotificationChannel(live);
         nm.createNotificationChannel(alerts);
+        NotificationChannel tips = new NotificationChannel(CH_TIPS, "Conseils du soir", NotificationManager.IMPORTANCE_DEFAULT);
+        tips.setDescription("Les meilleurs paliers de la soirée, à 22 h");
+        nm.createNotificationChannel(tips);
     }
 
     static boolean canNotify(Context c) {
         return Build.VERSION.SDK_INT < 33
                 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Conseils du soir publiés par le serveur → notification (appelé par l'alarme de 22 h). */
+    static void tipsNotify(Context c) {
+        if (!canNotify(c) || !settings(c).optBoolean("tipsNotif", true)) return;
+        long now = System.currentTimeMillis();
+        JSONObject d;
+        try { d = getJSON(TIPS_URL + "?t=" + now); } catch (Exception e) { return; }
+        JSONArray picks = d.optJSONArray("picks");
+        if (picks == null || picks.length() == 0 || now - d.optLong("at") > 14 * 3600_000L) return;
+        boolean upcoming = false;
+        for (int i = 0; i < picks.length(); i++) {
+            JSONObject p = picks.optJSONObject(i);
+            JSONObject g = p == null ? null : p.optJSONObject("game");
+            if (g != null && parseDate(g.optString("date")) > now) { upcoming = true; break; }
+        }
+        if (!upcoming) return; // conseils d'un soir déjà joué
+        ensureChannels(c);
+        StringBuilder big = new StringBuilder();
+        String first = "";
+        for (int i = 0; i < Math.min(5, picks.length()); i++) {
+            JSONObject p = picks.optJSONObject(i);
+            if (p == null) continue;
+            double prob = p.optDouble("p", 0);
+            String line = shortName(p.optString("name")) + " · " + p.optInt("k") + "+ " + tipUnit(p.optString("stat"))
+                    + " · " + Math.round(prob * 100) + " % · mini " + String.format(Locale.FRANCE, "%.2f", prob > 0 ? 1 / prob : 0);
+            if (big.length() > 0) big.append('\n');
+            big.append(line);
+            if (first.isEmpty()) first = line;
+        }
+        Intent open = new Intent(c, MainActivity.class)
+                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("tab", "tips");
+        PendingIntent pi = PendingIntent.getActivity(c, 5, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification n = new Notification.Builder(c, CH_TIPS)
+                .setSmallIcon(R.drawable.ic_stat_ball)
+                .setContentTitle("🎯 Conseils du soir · " + picks.length() + " paliers")
+                .setContentText(first)
+                .setStyle(new Notification.BigTextStyle().bigText(big))
+                .setColor(C_ACCENT)
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_RECOMMENDATION)
+                .setContentIntent(pi)
+                .build();
+        c.getSystemService(NotificationManager.class).notify(NOTIF_TIPS, n);
+    }
+
+    private static String tipUnit(String stat) {
+        switch (stat) {
+            case "REB": return "reb";
+            case "AST": return "pd";
+            case "PRA": return "P+R+P";
+            case "3PM": return "à 3 pts";
+            default: return "pts";
+        }
     }
 
     static PendingIntent openApp(Context c) {

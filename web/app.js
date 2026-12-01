@@ -1,14 +1,13 @@
 'use strict';
+/* @shared-core:start */
+// Ce bloc est aussi exécuté par le serveur (scripts/build-tips.mjs) : pas d'accès à la page ici.
 /* =====================================================================
-   Props Live — suivi en direct de paris joueurs NBA
-   Données : API publique d'ESPN (site.api.espn.com), lisible depuis le
-   navigateur. Les paris sont stockés uniquement sur le téléphone.
+   Props Live — code commun à l'appli (navigateur / Android) et au
+   serveur (GitHub Actions, scripts/build-tips.mjs) : constantes,
+   lecture des données ESPN, effectifs. Aucun accès à la page ici.
    ===================================================================== */
 
 const API = 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba';
-const IMG = 'https://a.espncdn.com/combiner/i?img=';
-const KEY = { bets: 'pl.bets.v1', cache: 'pl.cache.v1', settings: 'pl.settings.v1' };
-
 const STATS = [
   { k: 'PTS', label: 'Points', unit: 'pts', def: 19.5, uses: ['PTS'], f: s => s.PTS },
   { k: 'REB', label: 'Rebonds', unit: 'reb', def: 6.5, uses: ['REB'], f: s => s.REB },
@@ -22,57 +21,11 @@ const STATS = [
   { k: 'BLK', label: 'Contres', unit: 'ctr', def: 0.5, uses: ['BLK'], f: s => s.BLK },
 ];
 const STAT = Object.fromEntries(STATS.map(s => [s.k, s]));
-
 const INJ = { 'Out': 'Absent', 'Day-To-Day': 'Incertain', 'Questionable': 'Incertain', 'Doubtful': 'Douteux', 'Probable': 'Probable', 'Suspension': 'Suspendu' };
 const VOID_STATUS = ['STATUS_POSTPONED', 'STATUS_CANCELED', 'STATUS_SUSPENDED', 'STATUS_FORFEIT'];
 
-const ICON = {
-  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
-  back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
-  refresh: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.35-5.65M20 4v5h-5"/></svg>',
-  gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.5 7.5 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.5 7.5 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.5 7.5 0 0 0 2.6-1.5l2.4 1 2-3.4z"/></svg>',
-  search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>',
-  ball: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3v18M5.6 5.6c3 2.6 3 10.2 0 12.8M18.4 5.6c-3 2.6-3 10.2 0 12.8"/></svg>',
-  target: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="0.8"/></svg>',
-  list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>',
-};
-
-// Onglets sous l'en-tête : mes paris suivis / conseils du soir (tips.js)
-const tabsHTML = active => `<nav class="tabs">
-  <button class="${active === 'board' ? 'on' : ''}" data-act="tab-board">${ICON.list}Mes paris</button>
-  <button class="${active === 'tips' ? 'on' : ''}" data-act="tab-tips">${ICON.target}Conseils</button>
-</nav>`;
-
-/* ---------------------------------------------------------------- utils */
-const $ = (sel, root = document) => root.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const fmt = n => String(n).replace('.', ',');
-const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
-const parseLine = s => {
-  const v = parseFloat(String(s).trim().replace(',', '.'));
-  return Number.isFinite(v) && v >= 0 && v < 200 ? Math.round(v * 10) / 10 : null;
-};
-const headshot = (id, w = 120) => `${IMG}/i/headshots/nba/players/full/${id}.png&w=${w}&h=${Math.round(w * 0.727)}&cquality=60`;
-const logo = (href, w = 56) => {
-  const path = String(href || '').replace(/^https?:\/\/[^/]+/, '');
-  return path ? `${IMG}${path}&w=${w}&h=${w}` : '';
-};
-const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-
-function kickoff(dateStr) {
-  const d = new Date(dateStr);
-  const time = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-  const dd = Math.round((startOfDay(d) - startOfDay(new Date())) / 864e5);
-  const day = dd === 0 ? 'Auj.' : dd === 1 ? 'Demain' : dd === -1 ? 'Hier'
-    : d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
-  return { day, time };
-}
-const shiftDay = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-const dayLabel = iso => {
-  const s = new Date(iso + 'T12:00:00Z').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
-  return s.charAt(0).toUpperCase() + s.slice(1);
-};
 
 async function getJSON(url, ms = 12000) {
   const ctl = new AbortController();
@@ -84,38 +37,7 @@ async function getJSON(url, ms = 12000) {
   } finally { clearTimeout(t); }
 }
 
-/* ---------------------------------------------------------------- store */
-const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-let bets = load(KEY.bets, []);
-let cache = Object.assign({ games: {}, players: {}, injuries: {}, seen: {} }, load(KEY.cache, {}));
-// Dans l'appli Android, ce pont relie l'interface au widget et aux notifications natives.
-const ANDROID = window.PropsAndroid || null;
-// Sur Android les alertes sont actives par défaut (l'autorisation est demandée au 1er lancement).
-let settings = Object.assign({ interval: 15, notif: !!ANDROID, wake: false }, load(KEY.settings, {}));
-
-const syncAndroid = () => { try { ANDROID?.sync(JSON.stringify(bets), JSON.stringify(cache), JSON.stringify(settings)); } catch { /* ignore */ } };
-
-function persist() {
-  const ids = new Set(bets.map(b => b.gameId));
-  for (const part of ['games', 'players', 'injuries']) {
-    for (const id of Object.keys(cache[part])) if (!ids.has(id)) delete cache[part][id];
-  }
-  for (const k of Object.keys(cache.seen)) if (!ids.has(k.split(':')[0])) delete cache.seen[k];
-  localStorage.setItem(KEY.bets, JSON.stringify(bets));
-  localStorage.setItem(KEY.cache, JSON.stringify(cache));
-  syncAndroid();
-}
-const saveSettings = () => { localStorage.setItem(KEY.settings, JSON.stringify(settings)); syncAndroid(); };
-
-// Anti-doublon des alertes : sur Android il est partagé avec le service en arrière-plan.
-const claim = key => {
-  if (ANDROID) { try { return ANDROID.claim(key); } catch { return false; } }
-  if (cache.seen[key]) return false;
-  cache.seen[key] = 1;
-  return true;
-};
-
-/* ---------------------------------------------------------------- ESPN parsing */
+/* ---------------------------------------------------------------- lecture ESPN */
 function parseGame(id, comp, status) {
   const st = status || comp.status;
   const teams = comp.competitors.map(c => ({
@@ -161,6 +83,112 @@ function parseSummary(d) {
   for (const t of d.injuries || []) for (const i of t.injuries || []) if (i.athlete?.id) injuries[i.athlete.id] = i.status;
   return { game, players, injuries };
 }
+
+/* ---------------------------------------------------------------- effectifs (+ blessures) */
+const rosters = {};
+async function getRoster(teamId) {
+  if (rosters[teamId]) return rosters[teamId];
+  const d = await getJSON(`${API}/teams/${teamId}/roster`);
+  const raw = (d.athletes || []).flatMap(a => (a.items ? a.items : [a]));
+  const list = raw.map(a => ({
+    id: String(a.id), name: a.displayName, last: a.lastName || a.displayName,
+    jersey: a.jersey || '', pos: a.position?.abbreviation || '',
+    inj: a.injuries?.[0]?.status || null, teamId: String(teamId),
+  })).sort((x, y) => x.last.localeCompare(y.last));
+  rosters[teamId] = list;
+  return list;
+}
+/* @shared-core:end */
+
+/* =====================================================================
+   Props Live — suivi en direct de paris joueurs NBA
+   Données : API publique d'ESPN (site.api.espn.com), lisible depuis le
+   navigateur. Les paris sont stockés uniquement sur le téléphone.
+   ===================================================================== */
+
+const IMG = 'https://a.espncdn.com/combiner/i?img=';
+const KEY = { bets: 'pl.bets.v1', cache: 'pl.cache.v1', settings: 'pl.settings.v1' };
+
+
+
+const ICON = {
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.35-5.65M20 4v5h-5"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.5 7.5 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.5 7.5 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.5 7.5 0 0 0 2.6-1.5l2.4 1 2-3.4z"/></svg>',
+  search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>',
+  ball: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3v18M5.6 5.6c3 2.6 3 10.2 0 12.8M18.4 5.6c-3 2.6-3 10.2 0 12.8"/></svg>',
+  target: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="0.8"/></svg>',
+  list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>',
+};
+
+// Onglets sous l'en-tête : mes paris suivis / conseils du soir (tips.js)
+const tabsHTML = active => `<nav class="tabs">
+  <button class="${active === 'board' ? 'on' : ''}" data-act="tab-board">${ICON.list}Mes paris</button>
+  <button class="${active === 'tips' ? 'on' : ''}" data-act="tab-tips">${ICON.target}Conseils</button>
+</nav>`;
+
+/* ---------------------------------------------------------------- utils */
+const $ = (sel, root = document) => root.querySelector(sel);
+const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const parseLine = s => {
+  const v = parseFloat(String(s).trim().replace(',', '.'));
+  return Number.isFinite(v) && v >= 0 && v < 200 ? Math.round(v * 10) / 10 : null;
+};
+const headshot = (id, w = 120) => `${IMG}/i/headshots/nba/players/full/${id}.png&w=${w}&h=${Math.round(w * 0.727)}&cquality=60`;
+const logo = (href, w = 56) => {
+  const path = String(href || '').replace(/^https?:\/\/[^/]+/, '');
+  return path ? `${IMG}${path}&w=${w}&h=${w}` : '';
+};
+const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+function kickoff(dateStr) {
+  const d = new Date(dateStr);
+  const time = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const dd = Math.round((startOfDay(d) - startOfDay(new Date())) / 864e5);
+  const day = dd === 0 ? 'Auj.' : dd === 1 ? 'Demain' : dd === -1 ? 'Hier'
+    : d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+  return { day, time };
+}
+const shiftDay = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const dayLabel = iso => {
+  const s = new Date(iso + 'T12:00:00Z').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
+
+
+/* ---------------------------------------------------------------- store */
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+let bets = load(KEY.bets, []);
+let cache = Object.assign({ games: {}, players: {}, injuries: {}, seen: {} }, load(KEY.cache, {}));
+// Dans l'appli Android, ce pont relie l'interface au widget et aux notifications natives.
+const ANDROID = window.PropsAndroid || null;
+// Sur Android les alertes sont actives par défaut (l'autorisation est demandée au 1er lancement).
+let settings = Object.assign({ interval: 15, notif: !!ANDROID, wake: false }, load(KEY.settings, {}));
+
+const syncAndroid = () => { try { ANDROID?.sync(JSON.stringify(bets), JSON.stringify(cache), JSON.stringify(settings)); } catch { /* ignore */ } };
+
+function persist() {
+  const ids = new Set(bets.map(b => b.gameId));
+  for (const part of ['games', 'players', 'injuries']) {
+    for (const id of Object.keys(cache[part])) if (!ids.has(id)) delete cache[part][id];
+  }
+  for (const k of Object.keys(cache.seen)) if (!ids.has(k.split(':')[0])) delete cache.seen[k];
+  localStorage.setItem(KEY.bets, JSON.stringify(bets));
+  localStorage.setItem(KEY.cache, JSON.stringify(cache));
+  syncAndroid();
+}
+const saveSettings = () => { localStorage.setItem(KEY.settings, JSON.stringify(settings)); syncAndroid(); };
+
+// Anti-doublon des alertes : sur Android il est partagé avec le service en arrière-plan.
+const claim = key => {
+  if (ANDROID) { try { return ANDROID.claim(key); } catch { return false; } }
+  if (cache.seen[key]) return false;
+  cache.seen[key] = 1;
+  return true;
+};
+
 
 /* ---------------------------------------------------------------- bet logic */
 function elapsedMin(g) {
@@ -341,7 +369,7 @@ window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instal
 window.addEventListener('appinstalled', () => { installEvt = null; renderInstall(); });
 
 /* ---------------------------------------------------------------- navigation */
-const state = { view: { name: 'board' }, day: null, dayGames: null, q: '', rosters: {}, sheetOpen: false };
+const state = { view: { name: 'board' }, day: null, dayGames: null, q: '', sheetOpen: false };
 const app = $('#app');
 
 function navigate(view) {
@@ -406,6 +434,12 @@ async function checkApkUpdate() {
   }
   const parts = v => String(v || '').replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0);
   if (tag && isNewer(parts(tag), parts(ANDROID.appVersion()))) { apkUpdate = tag; renderInstall(); }
+}
+// Version de l'appli Android installée au moins égale à v ? (fonctions natives disponibles)
+function nativeAtLeast(v) {
+  if (!ANDROID || typeof ANDROID.appVersion !== 'function') return false;
+  const parts = x => String(x || '').replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0);
+  return !isNewer(parts(v), parts(ANDROID.appVersion()));
 }
 function isNewer(a, b) {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
@@ -633,29 +667,17 @@ async function renderGameList() {
   }).join('');
 }
 
-async function getRoster(teamId) {
-  if (state.rosters[teamId]) return state.rosters[teamId];
-  const d = await getJSON(`${API}/teams/${teamId}/roster`);
-  const raw = (d.athletes || []).flatMap(a => (a.items ? a.items : [a]));
-  const list = raw.map(a => ({
-    id: String(a.id), name: a.displayName, last: a.lastName || a.displayName,
-    jersey: a.jersey || '', pos: a.position?.abbreviation || '',
-    inj: a.injuries?.[0]?.status || null, teamId: String(teamId),
-  })).sort((x, y) => x.last.localeCompare(y.last));
-  state.rosters[teamId] = list;
-  return list;
-}
 
 async function renderSearch(el, q) {
   const teams = state.dayGames.flatMap(g => g.teams.map(t => ({ t, g })));
-  if (teams.some(({ t }) => !state.rosters[t.id])) {
+  if (teams.some(({ t }) => !rosters[t.id])) {
     el.innerHTML = `<div class="loading">Chargement des effectifs…</div>`;
     await Promise.allSettled(teams.map(({ t }) => getRoster(t.id)));
     if (norm(state.q).trim() !== q || state.view.name !== 'games') return;
   }
   const hits = [];
   for (const { t, g } of teams) {
-    for (const p of state.rosters[t.id] || []) if (norm(p.name).includes(q)) hits.push({ p, t, g });
+    for (const p of rosters[t.id] || []) if (norm(p.name).includes(q)) hits.push({ p, t, g });
   }
   if (!hits.length) { el.innerHTML = `<div class="loading">Aucun joueur trouvé pour « ${esc(state.q)} » ce jour-là.</div>`; return; }
   el.innerHTML = hits.slice(0, 40).map(({ p, t, g }) => playerRow(p, g, `${esc(t.abbr)} · ${esc(g.teams[0].abbr)} @ ${esc(g.teams[1].abbr)}`)).join('');
@@ -697,7 +719,7 @@ function renderPlayerList() {
   const g = findGame(state.view.gameId);
   const q = norm($('#pq')?.value || '').trim();
   el.innerHTML = g.teams.map(t => {
-    const roster = state.rosters[t.id];
+    const roster = rosters[t.id];
     if (!roster) return `<div class="loading err">Effectif ${esc(t.abbr)} indisponible.</div>`;
     const list = roster.filter(p => !q || norm(p.name).includes(q));
     if (!list.length) return '';
@@ -853,6 +875,10 @@ function openSettings() {
       <div><b>Garder l'écran allumé</b><small>Tant que l'app est ouverte.</small></div>
       <span class="switch"><input type="checkbox" id="s-wake" ${settings.wake ? 'checked' : ''} ${ANDROID || 'wakeLock' in navigator ? '' : 'disabled'}><i></i></span>
     </label>
+    ${nativeAtLeast('1.4') ? `<label class="setting row">
+      <div><b>Conseils du soir à 22 h</b><small>Une notification avec les meilleurs paliers de la soirée.</small></div>
+      <span class="switch"><input type="checkbox" id="s-tipsn" ${settings.tipsNotif !== false ? 'checked' : ''}><i></i></span>
+    </label>` : ''}
     ${canWidget ? `<button class="btn ghost block" id="s-widget">Ajouter le widget à l'écran d'accueil</button>` : ''}
     <button class="btn ghost block" id="s-clear" ${done ? '' : 'disabled'}>Retirer les paris terminés${done ? ` (${done})` : ''}</button>
     <button class="btn danger ghost block" id="s-all" ${bets.length ? '' : 'disabled'}>Tout effacer</button>
@@ -866,6 +892,7 @@ function openSettings() {
     schedule();
   }));
   $('#s-widget', sh)?.addEventListener('click', () => { try { ANDROID.pinWidget(); } catch { /* ignore */ } });
+  $('#s-tipsn', sh)?.addEventListener('change', e => { settings.tipsNotif = e.target.checked; saveSettings(); });
   $('#s-notif', sh).addEventListener('change', async e => {
     if (ANDROID) {
       if (!e.target.checked) { settings.notif = false; saveSettings(); return; }
@@ -925,7 +952,7 @@ app.addEventListener('click', async e => {
   else if (act === 'game') navigate({ name: 'players', gameId: t.dataset.id });
   else if (act === 'pick') {
     const g = findGame(t.dataset.gid);
-    const p = state.rosters[t.dataset.tid]?.find(x => x.id === t.dataset.aid);
+    const p = rosters[t.dataset.tid]?.find(x => x.id === t.dataset.aid);
     if (g && p) openBetSheet({ player: p, game: g });
   }
   else if (act === 'bet') {
@@ -956,6 +983,8 @@ if (ANDROID) {
     toast(`<b>Mise à jour prête</b><span>Nouvelle version de l'appli téléchargée.</span><button class="btn small primary" style="margin-top:8px" onclick="location.reload()">Appliquer</button>`, 'won');
   };
   checkApkUpdate();
+  // Notification « Conseils du soir » touchée : ouvrir directement l'onglet Conseils
+  window.__openTips = () => { if (state.view.name !== 'tips') navigate({ name: 'tips' }); };
   // Réponse à la demande d'autorisation des notifications
   window.__androidNotif = ok => {
     settings.notif = !!ok; saveSettings();

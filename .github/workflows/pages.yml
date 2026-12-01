@@ -9,7 +9,9 @@ on:
     branches: [main]
     paths: ['web/**', 'scripts/**', '.github/workflows/pages.yml']
   schedule:
-    - cron: '0 11 * * *'
+    - cron: '0 11 * * *'    # matin : vérification des conseils de la nuit + défense par poste
+    - cron: '30 18 * * *'   # 19 h 30 (Paris, hiver) : conseils du soir, avant la notification de 22 h
+    - cron: '30 21 * * *'   # 22 h 30 : mise à jour avant les premiers matchs
   workflow_dispatch:
 
 permissions:
@@ -34,6 +36,9 @@ jobs:
           node-version: 22
       - name: Défense par poste (toutes les feuilles de match de la saison)
         run: node scripts/build-dvp.mjs web/data/dvp.json
+        continue-on-error: true
+      - name: Conseils du soir + bilan officiel
+        run: node scripts/build-tips.mjs
         continue-on-error: true
       - name: Numéro de version de l'interface (empreinte des fichiers)
         run: |

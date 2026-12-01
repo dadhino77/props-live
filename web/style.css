@@ -377,3 +377,17 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .record .fine { text-align: left; margin: 8px 2px 0; }
 
 a.btn { text-decoration: none; }
+
+/* ------------------------------------------------ vérificateur de cote */
+.odds-check { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.odds-check label { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); }
+.odds-check input { width: 74px; padding: 7px 8px; border-radius: 9px; border: 1px solid var(--line); background: var(--s1); color: var(--text); font: 700 15px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; text-align: center; outline: 0; }
+.odds-check input:focus { border-color: var(--accent); }
+.verdict { flex: 1; min-width: 150px; font-size: 13.2px; font-weight: 600; }
+.v-hint { color: var(--dim); font-weight: 500; }
+.v-ok { color: var(--won); }
+.v-ko { color: var(--lost); }
+.star-item + .star-item { border-top: 1px solid var(--line); }
+.star-item .star-row { border-top: 0; }
+.star-item .odds-check { margin: 0 2px 10px; padding-top: 0; border-top: 0; }
+.rec-mine { margin: 2px 2px 6px; font-size: 13.5px; color: var(--muted); }

@@ -38,6 +38,7 @@ public class MainActivity extends Activity {
     private static final int REQ_NOTIF = 7;
     private static final int BG = 0xFF0A0C0F;
     private WebView web;
+    private boolean pageLoaded = false, openTipsPending = false;
 
     @SuppressWarnings("deprecation")
     @Override
@@ -45,6 +46,8 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         Engine.ensureChannels(this);
         WebUpdater.resetIfApkChanged(this);
+        EventReceiver.scheduleTips(this); // notification des conseils du soir à 22 h
+        handleIntent(getIntent());
 
         // Plein écran sous les barres système, avec des marges pour ne rien cacher.
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -84,6 +87,12 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Intent.ACTION_VIEW, req.getUrl()));
                 return true;
             }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                pageLoaded = true;
+                openTipsIfPending();
+            }
         });
         web.addJavascriptInterface(new Bridge(), "PropsAndroid");
 
@@ -111,6 +120,28 @@ public class MainActivity extends Activity {
             Engine.prefs(this).edit().putBoolean("notifAsked", true).apply();
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    // Notification « Conseils du soir » touchée → ouvrir l'onglet Conseils dès que la page est prête
+    private void handleIntent(Intent intent) {
+        if (intent != null && "tips".equals(intent.getStringExtra("tab"))) {
+            intent.removeExtra("tab");
+            openTipsPending = true;
+            openTipsIfPending();
+        }
+    }
+
+    private void openTipsIfPending() {
+        if (!openTipsPending || !pageLoaded || web == null) return;
+        openTipsPending = false;
+        web.evaluateJavascript("window.__openTips && window.__openTips()", null);
     }
 
     private static String mime(String path) {

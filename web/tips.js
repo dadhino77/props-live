@@ -1,16 +1,16 @@
 'use strict';
+/* @shared-engine:start */
+// Ce bloc est aussi exécuté par le serveur (scripts/build-tips.mjs) : pas d'accès à la page ici.
 /* =====================================================================
-   Conseils du soir : projection de chaque joueur et paliers à jouer.
-   Sources ESPN (accès libre) : matchs du jour, effectifs + blessures,
-   historique match par match, classement (défense), total/écart du
-   match et paliers DraftKings (cotes de référence, marché US).
-   Chargé après app.js : utilise ses fonctions (getJSON, esc, fmt…).
-   ===================================================================== */
-
+   Moteur des conseils du soir (sans affichage) : projection de chaque
+   joueur, probabilité des paliers, sélection, explications, bilan.
+   Utilisé par l'appli (tips.js) ET par le serveur (scripts/build-tips.mjs,
+   lancé par GitHub Actions). Dépend de core.js.
+   Sources ESPN : matchs du jour, effectifs + blessures, historique match
+   par match, classement, total/écart et paliers DraftKings (marché US).
+   =====================================================================*/
 const CORE = 'https://sports.core.api.espn.com/v2/sports/basketball/leagues/nba';
 const WEBAPI = 'https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba';
-const TIPS_KEY = 'pl.tips.v1';
-const TIPS_TTL = 90 * 60e3; // l'analyse est refaite au bout d'1 h 30 (les cotes bougent)
 
 // Marchés DraftKings « paliers » → stat suivie dans l'appli
 const MARKETS = {
@@ -30,7 +30,6 @@ const normPos = p => {
   return c.includes('C') && !c.includes('G') ? 'C' : c.includes('G') ? 'G' : c.includes('F') ? 'F' : null;
 };
 
-const tipsState = { data: null, loading: false, progress: [0, 0], error: null };
 
 /* ------------------------------------------------------------------ outils */
 async function pool(items, n, fn, onStep) {
@@ -146,7 +145,7 @@ async function loadGameLog(aid) {
         const s = ev.stats || [];
         const n = k => parseFloat(s[ix(k)]) || 0;
         const tp = String(s[ix('threePointFieldGoalsMade-threePointFieldGoalsAttempted')] || '0-0').split('-');
-        const r = { date: meta.gameDate, opp: meta.opponent?.abbreviation, min: n('minutes'), PTS: n('points'), REB: n('totalRebounds'), AST: n('assists'), '3PM': parseInt(tp[0], 10) || 0 };
+        const r = { date: meta.gameDate, opp: meta.opponent?.abbreviation, home: meta.atVs !== '@', min: n('minutes'), PTS: n('points'), REB: n('totalRebounds'), AST: n('assists'), '3PM': parseInt(tp[0], 10) || 0 };
         r.PRA = r.PTS + r.REB + r.AST;
         if (r.date) rows.push(r);
       }
@@ -193,15 +192,16 @@ function project(log, stat, factor) {
 }
 
 /* ------------------------------------------------------------------ analyse */
-async function buildTips(onStep) {
+// opts.dvp : défense par poste déjà chargée (serveur) ; opts.log : bilan officiel (auto-correction)
+async function buildTips(onStep, opts = {}) {
   const sb = await getJSON(`${API}/scoreboard`);
   const day = sb.day?.date;
   const games = (sb.events || []).map(e => parseGame(e.id, e.competitions[0], e.status)).filter(g => g.state === 'pre');
-  if (!games.length) return { day, at: Date.now(), games: 0, players: 0, picks: [] };
+  if (!games.length) return { day, at: Date.now(), games: 0, players: 0, picks: [], stars: [] };
 
   const [stand, scorers, dvp] = await Promise.all([
     loadStandings(), loadScorers().catch(() => ({})),
-    getJSON(DVP_URL).catch(() => getJSON('data/dvp.json')).catch(() => null),
+    opts.dvp !== undefined ? opts.dvp : getJSON(DVP_URL).catch(() => getJSON('data/dvp.json')).catch(() => null),
   ]);
   const perGame = await pool(games, 4, async g => {
     const [ctx, props] = await Promise.all([loadGameContext(g).catch(() => ({ total: null })), loadProps(g.id).catch(() => ({}))]);
@@ -214,9 +214,9 @@ async function buildTips(onStep) {
   for (const pg of perGame) {
     if (!pg) continue;
     for (const aid of Object.keys(pg.props)) {
-      const team = pg.g.teams.find(t => state.rosters[t.id]?.some(p => p.id === aid));
+      const team = pg.g.teams.find(t => rosters[t.id]?.some(p => p.id === aid));
       if (!team) continue;
-      const player = state.rosters[team.id].find(p => p.id === aid);
+      const player = rosters[team.id].find(p => p.id === aid);
       if (player.inj === 'Out' || player.inj === 'Doubtful') continue;
       cands.push({ aid, player, team, opp: pg.g.teams.find(t => t.id !== team.id), g: pg.g, ctx: pg.ctx, markets: pg.props[aid] });
     }
@@ -238,8 +238,18 @@ async function buildTips(onStep) {
     if (c.ctx.spread >= 9) blow = 1 - Math.min(0.06, (c.ctx.spread - 9) * 0.007);
     const last = log[0] && new Date(log[0].date);
     const b2b = last && (new Date(c.g.date) - last) < 30 * 3600e3;
+    // Fatigue : 3e match en 4 soirs
+    const tonight = new Date(c.g.date).getTime();
+    const daysAgo = r => (tonight - new Date(r.date).getTime()) / 864e5;
+    const threeInFour = !b2b && log.filter(r => daysAgo(r) < 3.6).length >= 2;
+    // Retour de blessure : longue absence avant ce soir, ou juste avant un de ses 2 derniers matchs
+    const gapBefore = j => (log[j + 1] ? (new Date(log[j].date) - new Date(log[j + 1].date)) / 864e5 : 0);
+    let comeback = null;
+    if (log[0] && daysAgo(log[0]) >= 8) comeback = { days: Math.round(daysAgo(log[0])), since: 0 };
+    else for (let j = 0; j < 2; j++) if (gapBefore(j) >= 8) { comeback = { days: Math.round(gapBefore(j)), since: j + 1 }; break; }
+    const fatigue = (b2b ? 0.97 : threeInFour ? 0.98 : 1) * (comeback ? (comeback.since === 0 ? 0.9 : 0.95) : 1);
     // Coéquipiers absents → plus de ballons pour les meilleurs scoreurs
-    const roster = state.rosters[c.team.id] || [];
+    const roster = rosters[c.team.id] || [];
     const outMates = roster.filter(p => p.id !== c.aid && p.inj === 'Out' && (scorers[p.id]?.ppg || 0) >= 12);
     const outPts = outMates.reduce((s, p) => s + scorers[p.id].ppg, 0);
     const teamTop = roster.map(p => scorers[p.id]?.ppg || 0).sort((a, b) => b - a);
@@ -264,7 +274,15 @@ async function buildTips(onStep) {
         dvpF = Math.min(1.08, Math.max(0.92, 1 + 0.5 * (rel - 1)));
         dvpInfo = { pos, allowed: dTeam[stat], rank: dTeam.rank?.[stat], n: dvp.teamsCount || 30 };
       }
-      const factor = (1 + m.team * (teamF - 1)) * blow * (b2b ? 0.97 : 1) * statUsage * dvpF;
+      // Domicile / extérieur : écart du joueur selon le côté (fortement lissé, ±4 % max)
+      let haF = 1, ha = null;
+      const played = log.filter(r => r.min >= 10), side = played.filter(r => r.home === c.team.home);
+      if (side.length >= 4 && played.length - side.length >= 4 && avg(played, stat) > 0) {
+        const ratio = avg(side, stat) / avg(played, stat);
+        haF = Math.min(1.04, Math.max(0.96, 1 + 0.3 * (ratio - 1)));
+        if (Math.abs(ratio - 1) >= 0.12) ha = { home: c.team.home, side: avg(side, stat), other: avg(played.filter(r => r.home !== c.team.home), stat), better: ratio > 1 };
+      }
+      const factor = (1 + m.team * (teamF - 1)) * blow * fatigue * statUsage * dvpF * haF;
       const pr = project(log, stat, factor);
       if (!pr || pr.expMin < 20) continue;
       const last20 = log.slice(0, 20);
@@ -279,7 +297,7 @@ async function buildTips(onStep) {
           oppAbbr: c.opp.abbr, home: c.team.home, game: c.g, stat, k, o, oOpen, h2h, pRaw, pMarket: 0.95 / o,
           mu: pr.mu, sd: Math.sqrt(pr.variance), expMin: pr.expMin, hits, of: last20.length,
           l5: avg(log.slice(0, 5), stat), season: avg(log, stat), ppg: myPpg,
-          ctx: { teamF, blow, b2b, dvp: dvpInfo, outMates: outMates.map(p => ({ name: p.name, ppg: scorers[p.id].ppg })), oppRank: oStats?.defRank, oppPA: oStats?.pa, total: c.ctx.total, spread: c.ctx.spread, implied: c.ctx.implied?.[c.team.id], teamPF: tStats?.pf },
+          ctx: { teamF, blow, b2b, threeInFour, comeback, ha, dvp: dvpInfo, outMates: outMates.map(p => ({ name: p.name, ppg: scorers[p.id].ppg })), oppRank: oStats?.defRank, oppPA: oStats?.pa, total: c.ctx.total, spread: c.ctx.spread, implied: c.ctx.implied?.[c.team.id], teamPF: tStats?.pf },
         });
       }
     }
@@ -296,9 +314,12 @@ async function buildTips(onStep) {
     const diffs = entries.filter(e => e.stat === stat).map(e => logit(clamp(e.pRaw)) - logit(clamp(e.pMarket))).sort((a, b) => a - b);
     bias[stat] = diffs.length >= 8 ? diffs[Math.floor(diffs.length / 2)] : 0;
   }
+  // Auto-correction : après 100 conseils vérifiés, on recale les probabilités sur la réussite réelle
+  const sc = selfCorrection(opts.log);
   for (const e of entries) {
     e.pModel = sig(logit(clamp(e.pRaw)) - bias[e.stat]);
     e.p = 0.55 * e.pModel + 0.45 * e.pMarket; // on ne croit pas aveuglément le modèle
+    if (sc.active) e.p = sig(logit(clamp(e.p)) + sc.shift);
     e.ev = e.p * e.o - 1;
   }
   const picks = entries.filter(e =>
@@ -327,7 +348,7 @@ async function buildTips(onStep) {
     return perMatch[p.game.id] <= 3;
   }).slice(0, 10);
   top.forEach(p => { p.reasons = explain(p); });
-  return { day, at: now, games: games.length, players: cands.length, considered: entries.length, bias, picks: top, stars };
+  return { day, at: now, games: games.length, players: cands.length, considered: entries.length, bias, selfCorrection: sc, picks: top, stars };
 }
 
 const avg = (rows, stat) => rows.length ? rows.reduce((s, r) => s + r[stat], 0) / rows.length : 0;
@@ -357,6 +378,14 @@ function explain(p) {
   for (const o of c.outMates.slice(0, 2)) out.push(['ok', `Absence de ${esc(o.name)} (${num1(o.ppg)} pts/match) : plus de ballons`]);
   if (c.spread >= 11) out.push(['warn', `Écart prévu de ${num1(c.spread)} pts : risque de sortie anticipée`]);
   if (c.b2b) out.push(['warn', '2e match en 2 soirs : fatigue possible']);
+  else if (c.threeInFour) out.push(['warn', '3e match en 4 soirs : fatigue possible']);
+  if (c.comeback) out.push(['warn', c.comeback.since === 0
+    ? `Revient ce soir après ${c.comeback.days} jours d'absence : minutes probablement limitées`
+    : `Revient de ${c.comeback.days} jours d'absence (${c.comeback.since === 1 ? '1er' : '2e'} match depuis) : temps de jeu à surveiller`]);
+  if (c.ha) {
+    const here = c.ha.home ? 'à domicile' : "à l'extérieur", there = c.ha.home ? "à l'extérieur" : 'à domicile';
+    out.push([c.ha.better ? 'ok' : 'warn', `${c.ha.better ? 'Meilleur' : 'Moins bon'} ${here} : ${num1(c.ha.side)} ${m.short} (${num1(c.ha.other)} ${there})`]);
+  }
   if (p.inj) out.push(['warn', `Statut ${esc(INJ[p.inj] || p.inj)} : vérifie qu'il joue avant de parier`]);
   // Mouvement de cote depuis l'ouverture : quand elle baisse, les parieurs avertis jouent ce palier
   if (p.oOpen && Math.abs(p.oOpen - p.o) / p.oOpen >= 0.07) {
@@ -371,16 +400,11 @@ function explain(p) {
   return out;
 }
 
-/* ------------------------------------------------------------------ bilan des conseils */
-// Chaque conseil affiché est enregistré une fois (le premier du soir pour un joueur), avec sa cote
-// et sa probabilité du moment, puis vérifié sur la feuille de match. Rien n'est réécrit après coup.
-const LOG_KEY = 'pl.tipslog.v1';
-const tipsLog = () => load(LOG_KEY, {});
-const saveTipsLog = log => { try { localStorage.setItem(LOG_KEY, JSON.stringify(log)); } catch { /* plein */ } };
-
-function recordPicks(data) {
-  const log = tipsLog();
-  let changed = false;
+/* ------------------------------------------------------------------ bilan (fonctions pures) */
+// Le bilan est un objet { "<jour>:<joueur>": conseil }. Il est tenu par le serveur (data/tipslog.json) :
+// chaque conseil publié est enregistré une fois, avec sa cote et sa probabilité du moment.
+function recordPicks(log, data) {
+  let added = 0;
   for (const p of data.picks || []) {
     const key = `${data.day}:${p.aid}`;
     if (log[key]) continue;
@@ -388,18 +412,16 @@ function recordPicks(data) {
       day: data.day, at: data.at, aid: p.aid, name: p.name, teamAbbr: p.teamAbbr, oppAbbr: p.oppAbbr, home: p.home,
       gameId: p.game.id, date: p.game.date, stat: p.stat, k: p.k, o: p.o, p: p.p, result: null, value: null,
     };
-    changed = true;
+    added++;
   }
-  if (changed) saveTipsLog(log);
+  return added;
 }
 
-// Vérifie les conseils dont le match devrait être fini (feuille de match ESPN).
-async function settleTips() {
-  const log = tipsLog();
+// Vérifie les conseils dont le match devrait être fini, sur la feuille de match ESPN.
+async function settleLog(log) {
   const pending = Object.values(log).filter(e => !e.result && Date.now() - new Date(e.date).getTime() > 2.5 * 3600e3);
-  if (!pending.length) return false;
-  let changed = false;
-  await pool([...new Set(pending.map(e => e.gameId))], 3, async id => {
+  let settled = 0;
+  await pool([...new Set(pending.map(e => e.gameId))], 4, async id => {
     const { game, players } = parseSummary(await getJSON(`${API}/summary?event=${id}`));
     const voidGame = VOID_STATUS.includes(game.sname);
     if (game.state !== 'post' && !voidGame) return;
@@ -407,37 +429,166 @@ async function settleTips() {
       const pl = players[e.aid];
       if (voidGame || !pl || pl.dnp || !pl.s) e.result = 'void';
       else { e.value = STAT[e.stat].f(pl.s); e.result = e.value >= e.k ? 'won' : 'lost'; }
-      changed = true;
+      settled++;
     }
   });
-  if (changed) saveTipsLog(log);
-  return changed;
+  return settled;
 }
 
-function tipsRecord() {
-  const all = Object.values(tipsLog());
+// Clé des cotes saisies par l'utilisateur (vérificateur de cote) : soir + joueur + palier
+const oddsKey = (day, aid, stat, k) => `${day}:${aid}:${stat}${k}`;
+
+// Chiffres du bilan ; myOdds = cotes saisies par l'utilisateur ({ oddsKey: cote })
+function recordStats(log, myOdds = {}) {
+  const all = Object.entries(log || {}).map(([key, e]) => ({ key, ...e }));
   const settled = all.filter(e => e.result === 'won' || e.result === 'lost');
   const won = settled.filter(e => e.result === 'won').length;
-  const profit = settled.reduce((s, e) => s + (e.result === 'won' ? e.o - 1 : -1), 0);
+  const gain = (e, o) => (e.result === 'won' ? o - 1 : -1);
+  const profit = settled.reduce((s, e) => s + gain(e, e.o), 0);
+  const mineOdds = e => myOdds[oddsKey(e.day, e.aid, e.stat, e.k)];
+  const mine = settled.filter(e => mineOdds(e) > 1);
+  const myProfit = mine.reduce((s, e) => s + gain(e, mineOdds(e)), 0);
   return {
     all, settled: settled.length, won, lost: settled.length - won,
     void: all.filter(e => e.result === 'void').length, pending: all.filter(e => !e.result).length,
     hit: settled.length ? won / settled.length : 0,
     expected: settled.length ? settled.reduce((s, e) => s + e.p, 0) / settled.length : 0,
     profit, roi: settled.length ? profit / settled.length : 0,
+    mine: mine.length, myProfit, myRoi: mine.length ? myProfit / mine.length : 0,
     since: all.map(e => e.day).sort()[0],
   };
 }
 
+// Auto-correction : à partir de 100 conseils vérifiés, écart entre réussite réelle et annoncée (échelle logit)
+const SELF_CORRECTION_MIN = 100;
+function selfCorrection(log) {
+  const settled = Object.values(log || {}).filter(e => e.result === 'won' || e.result === 'lost');
+  const n = settled.length;
+  if (n < SELF_CORRECTION_MIN) return { active: false, n, shift: 0 };
+  const lg = p => Math.log(p / (1 - p));
+  const cl = p => Math.min(0.95, Math.max(0.05, p));
+  const actual = settled.filter(e => e.result === 'won').length / n;
+  const expected = settled.reduce((s, e) => s + e.p, 0) / n;
+  const shift = Math.max(-0.5, Math.min(0.5, lg(cl(actual)) - lg(cl(expected))));
+  return { active: true, n, shift, actual, expected };
+}
+/* @shared-engine:end */
+
+/* =====================================================================
+   Onglet Conseils (affichage) : conseils calculés par le serveur (GitHub,
+   plusieurs fois par jour), analyse sur le téléphone en secours ou à la
+   demande, vérificateur de cote, bilan officiel.
+   Chargé après core.js, app.js et tips-engine.js.
+   ===================================================================== */
+
+const SERVER_DATA = 'https://dadhino77.github.io/props-live/data/';
+const TIPS_KEY = 'pl.tips.v2';      // dernière analyse affichée (hors ligne)
+const LOG_KEY = 'pl.officiallog.v1'; // copie du bilan officiel (hors ligne)
+const MYODDS_KEY = 'pl.myodds.v1';   // cotes saisies dans le vérificateur
+const tipsState = { data: null, log: null, loading: false, progress: [0, 0], error: null };
+
+const myOdds = () => load(MYODDS_KEY, {});
+const parseOdds = s => {
+  const v = parseFloat(String(s || '').trim().replace(',', '.'));
+  return v > 1 && v < 100 ? v : null;
+};
+
+/* ------------------------------------------------------------------ données */
+// Conseils du serveur encore valables : au moins un match à venir, ou analyse de moins de 12 h sans match
+function serverTipsUsable(d) {
+  if (!d || !(d.at > 0)) return false;
+  const soon = [...(d.picks || []), ...(d.stars || [])].some(p => new Date(p.game.date).getTime() > Date.now() - 30 * 60e3);
+  return soon || (d.games === 0 && Date.now() - d.at < 12 * 3600e3);
+}
+
+async function loadLog() {
+  try {
+    tipsState.log = await getJSON(`${SERVER_DATA}tipslog.json?t=${Date.now()}`);
+    try { localStorage.setItem(LOG_KEY, JSON.stringify(tipsState.log)); } catch { /* plein */ }
+  } catch {
+    tipsState.log = load(LOG_KEY, {});
+  }
+}
+
+// force = analyse sur le téléphone avec les cotes du moment (bouton Actualiser)
+async function loadTips(force) {
+  if (tipsState.loading) return;
+  tipsState.error = null;
+  if (!force) {
+    const server = await getJSON(`${SERVER_DATA}tips.json?t=${Date.now()}`).catch(() => null);
+    if (serverTipsUsable(server)) {
+      tipsState.data = server;
+      try { localStorage.setItem(TIPS_KEY, JSON.stringify(server)); } catch { /* plein */ }
+      renderTipsBody();
+      return;
+    }
+    const cached = load(TIPS_KEY, null);
+    if (serverTipsUsable(cached) && !navigator.onLine) { tipsState.data = cached; renderTipsBody(); return; }
+  }
+  tipsState.loading = true;
+  tipsState.progress = [0, 0];
+  renderTipsBody();
+  try {
+    const data = await buildTips((done, total) => { tipsState.progress = [done, total]; renderTipsProgress(); }, { log: tipsState.log || {} });
+    tipsState.data = { ...data, source: 'local' };
+    try { localStorage.setItem(TIPS_KEY, JSON.stringify(tipsState.data)); } catch { /* plein */ }
+  } catch {
+    tipsState.error = 'Analyse impossible pour le moment. Vérifie ta connexion.';
+    tipsState.data = tipsState.data || load(TIPS_KEY, null);
+  }
+  tipsState.loading = false;
+  renderTipsBody();
+}
+
+/* ------------------------------------------------------------------ vérificateur de cote */
+function checkKey(src, p) {
+  return oddsKey(tipsState.data?.day, p.aid, p.stat || 'PTS', p.k);
+}
+
+function verdictHTML(p, value) {
+  const o = parseOdds(value);
+  if (!o) return '<span class="v-hint">Entre la cote de ton bookmaker</span>';
+  const mini = 1 / p.p, ev = p.p * o - 1;
+  return o >= mini
+    ? `<span class="v-ok">✅ Joue : value ${ev >= 0.005 ? '+' : ''}${Math.round(ev * 100)} % à ta cote</span>`
+    : `<span class="v-ko">❌ Passe : il faut au moins ${odd(mini)}</span>`;
+}
+
+function checkHTML(src, i, p) {
+  const saved = myOdds()[checkKey(src, p)];
+  return `<div class="odds-check">
+    <label>Ta cote <input inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="${odd(Math.max(1.01, 1 / p.p))}" data-check="${src}:${i}" value="${saved ? fmt(saved) : ''}"></label>
+    <span class="verdict" id="v-${src}-${i}">${verdictHTML(p, saved)}</span>
+  </div>`;
+}
+
+function onCheckInput(e) {
+  const input = e.target.closest('[data-check]');
+  if (!input) return;
+  const [src, i] = input.dataset.check.split(':');
+  const p = tipsState.data?.[src]?.[Number(i)];
+  if (!p) return;
+  const all = myOdds(), key = checkKey(src, p), o = parseOdds(input.value);
+  if (o) all[key] = o; else delete all[key];
+  try { localStorage.setItem(MYODDS_KEY, JSON.stringify(all)); } catch { /* plein */ }
+  const v = $(`#v-${src}-${i}`);
+  if (v) v.innerHTML = verdictHTML(p, input.value);
+}
+
+/* ------------------------------------------------------------------ bilan officiel */
 const REC_SHORT = { PTS: 'pts', REB: 'reb', AST: 'pd', PRA: 'P+R+P', '3PM': '3pts' };
 const shortDay = iso => new Date(iso + 'T12:00:00Z').toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 const euros = v => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2).replace('.', ',')} €`;
 
 function recordSection() {
-  const r = tipsRecord();
+  const r = recordStats(tipsState.log || {}, myOdds());
+  const sc = selfCorrection(tipsState.log || {});
+  const auto = sc.active
+    ? `Auto-correction active : les probabilités sont recalées sur la réussite réelle (${pct(sc.actual)} contre ${pct(sc.expected)} annoncés).`
+    : `Auto-correction : elle s'activera à ${SELF_CORRECTION_MIN} conseils vérifiés (${sc.n} pour l'instant).`;
   if (!r.all.length) {
     return `<section class="record empty-record"><b>Bilan des conseils</b>
-      <p>Il se remplira au fil des soirs : chaque conseil affiché est enregistré avec sa cote, puis vérifié après le match.</p></section>`;
+      <p>Chaque soir, le serveur enregistre ses conseils avec leur cote puis les vérifie après les matchs. Le bilan se remplit tout seul, même si tu n'ouvres pas l'appli.</p></section>`;
   }
   const days = {};
   for (const e of r.all) (days[e.day] ||= []).push(e);
@@ -455,57 +606,40 @@ function recordSection() {
       </div>`).join('')}</div>`;
   }).join('');
   const verdict = r.settled < 30
-    ? `Encore trop tôt pour juger : il faut au moins une centaine de conseils pour séparer la méthode de la chance.`
-    : r.hit >= r.expected - 0.03 ? `La réussite colle aux probabilités annoncées : le modèle est bien calibré.`
-    : `La réussite est en dessous des probabilités annoncées : le modèle est trop optimiste, prudence.`;
+    ? 'Encore trop tôt pour juger : il faut au moins une centaine de conseils pour séparer la méthode de la chance.'
+    : r.hit >= r.expected - 0.03 ? 'La réussite colle aux probabilités annoncées : le modèle est bien calibré.'
+    : 'La réussite est en dessous des probabilités annoncées : le modèle est trop optimiste, prudence.';
   return `<section class="record">
     <div class="rec-top"><b>Bilan des conseils</b><small>depuis le ${shortDay(r.since)}</small></div>
     ${r.settled ? `<div class="rec-kpis">
       <div><small>Réussite</small><b>${pct(r.hit)}</b><span>attendu ${pct(r.expected)}</span></div>
       <div><small>Résultat</small><b class="${r.profit >= 0 ? 'pos' : 'neg'}">${euros(r.profit)}</b><span>1 € par conseil</span></div>
       <div><small>Rentabilité</small><b class="${r.roi >= 0 ? 'pos' : 'neg'}">${r.roi >= 0 ? '+' : ''}${Math.round(r.roi * 100)} %</b><span>${r.won} ✓ · ${r.lost} ✗${r.void ? ` · ${r.void} annulé${r.void > 1 ? 's' : ''}` : ''}</span></div>
-    </div><p class="rec-verdict">${verdict}</p>` : `<p class="rec-verdict">${r.pending} conseil${r.pending > 1 ? 's' : ''} en attente du résultat des matchs.</p>`}
+    </div>
+    ${r.mine ? `<p class="rec-mine">À tes cotes (${r.mine} conseil${r.mine > 1 ? 's' : ''}) : <b class="${r.myProfit >= 0 ? 'pos' : 'neg'}">${euros(r.myProfit)}</b>, rentabilité ${r.myRoi >= 0 ? '+' : ''}${Math.round(r.myRoi * 100)} %</p>` : ''}
+    <p class="rec-verdict">${verdict}</p>` : `<p class="rec-verdict">${r.pending} conseil${r.pending > 1 ? 's' : ''} en attente du résultat des matchs.</p>`}
+    <p class="rec-verdict">${auto}</p>
     <details class="rec-detail"><summary>Voir le détail</summary>${rows}</details>
-    <p class="fine">Calculé aux cotes DraftKings du moment du conseil. Avec des cotes françaises plus basses, le résultat serait moins bon.</p>
+    <p class="fine">Calculé aux cotes DraftKings du moment du conseil. Avec des cotes françaises plus basses, le résultat serait moins bon : entre tes cotes dans le vérificateur pour voir ton vrai résultat.</p>
   </section>`;
 }
 
 /* ------------------------------------------------------------------ affichage */
-async function loadTips(force) {
-  const cached = load(TIPS_KEY, null);
-  if (!force && cached && Date.now() - cached.at < TIPS_TTL) { tipsState.data = cached; recordPicks(cached); renderTipsBody(); return; }
-  if (tipsState.loading) return;
-  tipsState.loading = true;
-  tipsState.error = null;
-  tipsState.progress = [0, 0];
-  renderTipsBody();
-  try {
-    const data = await buildTips((done, total) => { tipsState.progress = [done, total]; renderTipsProgress(); });
-    tipsState.data = data;
-    try { localStorage.setItem(TIPS_KEY, JSON.stringify(data)); } catch { /* stockage plein : tant pis */ }
-    recordPicks(data);
-  } catch (e) {
-    tipsState.error = 'Analyse impossible pour le moment. Vérifie ta connexion.';
-    tipsState.data = cached;
-  }
-  tipsState.loading = false;
-  renderTipsBody();
-}
-
 function renderTips() {
   app.innerHTML = `
     <header class="bar">
       <div class="brand">${ICON.ball}<span>Props <em>Live</em></span></div>
       <div class="bar-actions">
-        <button class="icon-btn" data-act="tips-refresh" aria-label="Relancer l'analyse">${ICON.refresh}</button>
+        <button class="icon-btn" data-act="tips-refresh" aria-label="Relancer l'analyse avec les cotes du moment">${ICON.refresh}</button>
         <button class="icon-btn" data-act="settings" aria-label="Réglages">${ICON.gear}</button>
       </div>
     </header>
     ${tabsHTML('tips')}
     <main id="tips" class="tips"></main>`;
+  $('#tips').addEventListener('input', onCheckInput);
+  if (tipsState.data) renderTipsBody();
+  loadLog().then(() => { if (!tipsState.loading) renderTipsBody(); });
   loadTips(false);
-  // Vérifie en arrière-plan les conseils des soirs précédents, puis met le bilan à jour
-  settleTips().then(changed => { if (changed && !tipsState.loading) renderTipsBody(); }).catch(() => {});
 }
 
 function renderTipsProgress() {
@@ -522,20 +656,21 @@ function renderTipsBody() {
   const d = tipsState.data;
   if (tipsState.loading) {
     el.innerHTML = `<div class="tips-loading" id="tips-progress"><div class="tips-bar"><i></i></div><span></span>
-      <p>J'épluche l'historique de chaque joueur, la défense adverse, le total du match, les blessures et les cotes. Compte 20 à 40 secondes.</p></div>`;
+      <p>Analyse sur ton téléphone avec les cotes du moment : historique de chaque joueur, défense adverse, total du match, blessures. Compte 20 à 40 secondes.</p></div>`;
     renderTipsProgress();
     return;
   }
-  if (!d) { el.innerHTML = `<div class="loading err">${esc(tipsState.error || 'Aucune analyse.')}</div>`; return; }
+  if (!d) { el.innerHTML = `<div class="loading">${esc(tipsState.error || 'Chargement des conseils…')}</div>`; return; }
 
   const when = new Date(d.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const src = d.source === 'server' ? `Analyse du serveur de ${when}` : `Analyse sur ton téléphone à ${when} (hors bilan officiel)`;
   const head = `<div class="tips-head">
       <div><b>${d.picks.length ? `${d.picks.length} paliers conseillés` : 'Aucun palier conseillé'}</b>
-      <small>${d.players} joueurs · ${(d.considered || 0).toLocaleString('fr-FR')} paliers étudiés · ${d.games} match${d.games > 1 ? 's' : ''} · ${when}</small></div>
-      ${tipsState.error ? `<span class="tag warn">Hors ligne</span>` : ''}
+      <small>${src} · ${d.players} joueurs · ${(d.considered || 0).toLocaleString('fr-FR')} paliers · ${d.games} match${d.games > 1 ? 's' : ''}</small></div>
+      ${tipsState.error ? '<span class="tag warn">Hors ligne</span>' : ''}
     </div>`;
   const body = d.picks.length ? d.picks.map((p, i) => pickCard(p, i)).join('')
-    : `<div class="empty small"><p>${d.games ? "Ce soir, aucun palier n'offre assez de valeur par rapport aux cotes. C'est aussi ça, parier en expert : ne pas jouer quand il n'y a rien à prendre." : "Pas de match à venir aujourd'hui. Reviens avant le prochain soir de NBA."}</p></div>`;
+    : `<div class="empty small"><p>${d.games ? "Ce soir, aucun palier n'offre assez de valeur par rapport aux cotes. C'est aussi ça, parier en expert : ne pas jouer quand il n'y a rien à prendre." : "Pas de match à venir pour l'instant. Les conseils du soir sont publiés vers 19 h 30."}</p></div>`;
   el.innerHTML = head + body + starsSection(d.stars || []) + recordSection() + tipsFooter();
 }
 
@@ -544,16 +679,16 @@ function starsSection(stars) {
   if (!stars.length) return '';
   return `<section class="stars-box">
     <h3>Repères stars · points</h3>
-    <p>Le palier qui a environ 2 chances sur 3 de passer. Joue-le seulement si ta cote est au moins égale à la cote mini.</p>
+    <p>Le palier qui a environ 2 chances sur 3 de passer. Entre la cote de ton bookmaker pour savoir s'il faut le jouer.</p>
     ${stars.map((s, i) => {
       const k = kickoff(s.game.date);
       const followed = bets.some(b => b.gameId === s.game.id && b.athleteId === s.aid && b.stat === 'PTS' && b.line === s.k - 0.5 && b.side === 'over');
-      return `<div class="star-row">
+      return `<div class="star-item"><div class="star-row">
         <img class="avatar sm" src="${headshot(s.aid, 96)}" alt="" loading="lazy">
         <div class="star-who"><b>${esc(s.name)}</b><small>${esc(s.teamAbbr)} ${s.home ? 'vs' : '@'} ${esc(s.oppAbbr)} · ${k.time}</small></div>
         <div class="star-bet"><b>${s.k}+ pts</b><small>${pct(s.p)} · mini <strong>${odd(1 / s.p)}</strong></small></div>
         <button class="icon-btn star-add" data-act="follow" data-src="stars" data-i="${i}" ${followed ? 'disabled' : ''} aria-label="Suivre ce pari">${followed ? '✓' : ICON.plus}</button>
-      </div>`;
+      </div>${checkHTML('stars', i, s)}</div>`;
     }).join('')}
   </section>`;
 }
@@ -581,8 +716,9 @@ function pickCard(p, i) {
         <div><small>DraftKings</small><b>${odd(p.o)}</b></div>
         <div><small>Value</small><b class="pos">+${Math.round(p.ev * 100)} %</b></div>
       </div>
+      ${checkHTML('picks', i, p)}
     </div>
-    <ul class="pick-why">${p.reasons.map(([t, txt]) => `<li class="${t}">${txt}</li>`).join('')}</ul>
+    <ul class="pick-why">${(p.reasons || []).map(([t, txt]) => `<li class="${t}">${txt}</li>`).join('')}</ul>
     <button class="btn ${followed ? 'ghost' : 'primary'} block small" data-act="follow" data-i="${i}" ${followed ? 'disabled' : ''}>${followed ? '✓ Dans mes paris' : `${ICON.plus} Suivre : plus de ${fmt(p.k - 0.5)} ${esc(m.short)}`}</button>
   </article>`;
 }
@@ -590,11 +726,12 @@ function pickCard(p, i) {
 function tipsFooter() {
   return `<details class="tips-method">
       <summary>Comment sont choisis ces paliers ?</summary>
-      <p>Pour chaque joueur proposé par le bookmaker : son rythme par minute sur ses 20 derniers matchs (les plus récents comptent plus) × les minutes qu'il joue en ce moment. On ajuste avec les points attendus pour son équipe ce soir (total et écart du match), la défense adverse, sa défense contre le poste du joueur (arrières, ailiers ou pivots, recalculée chaque nuit sur toutes les feuilles de match de la saison), les absences de coéquipiers, le risque de match plié et la fatigue (2 matchs en 2 soirs). Le mouvement de la cote depuis l'ouverture et les matchs déjà joués contre cet adversaire sont affichés en plus.</p>
-      <p>On en tire la probabilité de chaque palier, mélangée à celle du marché (les bookmakers sont bons : ça évite les fausses bonnes affaires). La <b>value</b> compare cette probabilité à la cote DraftKings. On garde le meilleur palier par joueur, 3 maximum par match.</p>
+      <p>Pour chaque joueur proposé par le bookmaker : son rythme par minute sur ses 20 derniers matchs (les plus récents comptent plus) × les minutes qu'il joue en ce moment. On ajuste avec les points attendus pour son équipe ce soir (total et écart du match), la défense adverse, sa défense contre le poste du joueur (arrières, ailiers ou pivots, recalculée chaque nuit sur toutes les feuilles de match de la saison), les absences de coéquipiers, le risque de match plié, la fatigue (2 matchs en 2 soirs, 3 en 4 soirs), un retour de blessure et l'écart domicile / extérieur du joueur.</p>
+      <p>On en tire la probabilité de chaque palier, mélangée à celle du marché (les bookmakers sont bons : ça évite les fausses bonnes affaires). La <b>value</b> compare cette probabilité à la cote DraftKings. On garde le meilleur palier par joueur, 3 maximum par match, et on écarte les paliers dont la cote monte depuis l'ouverture. Après 100 conseils vérifiés, les probabilités sont recalées sur la réussite réelle.</p>
+      <p>Le serveur publie les conseils vers 19 h 30 et 22 h 30 ; c'est cette liste qui compte pour le bilan. Le bouton Actualiser refait l'analyse sur ton téléphone avec les cotes du moment.</p>
     </details>
     <div class="tips-warn">
-      <p><b>Cote mini</b> = la cote en dessous de laquelle le pari ne vaut pas le coup. Les cotes françaises sont souvent plus basses que DraftKings : <b>ne joue que si ta cote est au moins égale à la cote mini.</b></p>
+      <p><b>Cote mini</b> = la cote en dessous de laquelle le pari ne vaut pas le coup. Les cotes françaises sont souvent plus basses que DraftKings : <b>entre ta cote dans le vérificateur, et ne joue que s'il dit « Joue ».</b></p>
       <p>Ce sont des probabilités, pas des certitudes : même un pari à 70 % est perdu 3 fois sur 10. Mise petit (1 à 2 % de ta cagnotte par pari) et évite les combinés, qui multiplient la marge du bookmaker.</p>
       <p class="fine">Jouer comporte des risques : endettement, dépendance… Appelle le 09 74 75 13 13 (appel non surtaxé).</p>
     </div>`;
