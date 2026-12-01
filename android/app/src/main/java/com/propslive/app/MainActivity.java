@@ -44,6 +44,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         Engine.ensureChannels(this);
+        WebUpdater.resetIfApkChanged(this);
 
         // Plein écran sous les barres système, avec des marges pour ne rien cacher.
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -68,7 +69,9 @@ public class MainActivity extends Activity {
                 String path = u.getPath();
                 if (path == null || path.equals("/") || path.isEmpty()) path = "/index.html";
                 try {
-                    InputStream in = getAssets().open(path.substring(1));
+                    // Version téléchargée depuis GitHub si elle existe, sinon celle livrée dans l'APK
+                    InputStream in = WebUpdater.open(MainActivity.this, path.substring(1));
+                    if (in == null) in = getAssets().open(path.substring(1));
                     return new WebResourceResponse(mime(path), "utf-8", in);
                 } catch (IOException e) {
                     return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", new HashMap<>(), new ByteArrayInputStream(new byte[0]));
@@ -127,6 +130,9 @@ public class MainActivity extends Activity {
         web.onResume();
         web.resumeTimers();
         web.evaluateJavascript("window.__androidResume && window.__androidResume()", null);
+        // Nouvelle version de l'interface publiée sur GitHub ? On la télécharge et on prévient la page.
+        WebUpdater.check(this, () -> runOnUiThread(() ->
+                web.evaluateJavascript("window.__androidUpdated ? window.__androidUpdated() : location.reload()", null)));
     }
 
     @Override
@@ -220,6 +226,20 @@ public class MainActivity extends Activity {
             if (vib == null || !vib.hasVibrator()) return;
             long[] pattern = "won".equals(kind) ? new long[]{0, 80, 60, 80, 60, 180} : new long[]{0, 220};
             vib.vibrate(VibrationEffect.createWaveform(pattern, -1));
+        }
+
+        @JavascriptInterface
+        public String appVersion() {
+            try {
+                return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public String webVersion() {
+            return Engine.prefs(MainActivity.this).getString("webVersion", "");
         }
 
         @JavascriptInterface

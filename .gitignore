@@ -11,3 +11,7 @@ android/keystore.properties
 .idea/
 *.iml
 .DS_Store
+
+# Générés par GitHub Actions au moment de la publication
+web/data/
+web/version.json

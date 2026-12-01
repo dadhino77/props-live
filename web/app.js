@@ -391,9 +391,36 @@ function renderBoard() {
   updateSync();
 }
 
+// Nouvel APK publié sur GitHub ? (l'interface, elle, se met à jour toute seule)
+const APK_URL = 'https://github.com/dadhino77/props-live/releases/latest/download/props-live.apk';
+let apkUpdate = null;
+async function checkApkUpdate() {
+  if (!ANDROID || typeof ANDROID.appVersion !== 'function') return;
+  const c = load('pl.apkcheck', {});
+  let tag = c.tag;
+  if (!c.at || Date.now() - c.at > 12 * 3600e3) {
+    try {
+      tag = (await getJSON('https://api.github.com/repos/dadhino77/props-live/releases/latest')).tag_name;
+      localStorage.setItem('pl.apkcheck', JSON.stringify({ at: Date.now(), tag }));
+    } catch { return; }
+  }
+  const parts = v => String(v || '').replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0);
+  if (tag && isNewer(parts(tag), parts(ANDROID.appVersion()))) { apkUpdate = tag; renderInstall(); }
+}
+function isNewer(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return false;
+}
+
 function renderInstall() {
   const slot = $('#install-slot');
   if (!slot) return;
+  if (ANDROID && apkUpdate) { // le widget ou les notifications ont changé : nouvel APK à installer
+    slot.innerHTML = `<div class="install"><span>Nouvelle version de l'appli (${esc(apkUpdate)}) pour le widget et les alertes</span><a class="btn small primary" href="${APK_URL}">Télécharger</a></div>`;
+    return;
+  }
   if (ANDROID) { // proposer le widget tant qu'il n'est pas posé
     let show = false;
     try { show = bets.length > 0 && !settings.widgetHintOff && ANDROID.canPinWidget() && ANDROID.widgetCount() === 0; } catch { /* ignore */ }
@@ -830,6 +857,7 @@ function openSettings() {
     <button class="btn ghost block" id="s-clear" ${done ? '' : 'disabled'}>Retirer les paris terminés${done ? ` (${done})` : ''}</button>
     <button class="btn danger ghost block" id="s-all" ${bets.length ? '' : 'disabled'}>Tout effacer</button>
     <p class="fine">Données : ESPN. Le direct peut avoir quelques secondes de décalage avec la TV. Tes paris restent sur ce téléphone.</p>
+    ${ANDROID && typeof ANDROID.appVersion === 'function' ? `<p class="fine">Appli ${esc(ANDROID.appVersion())} · interface ${esc(ANDROID.webVersion() || "d'origine")}</p>` : ''}
   `);
   const sh = $('#sheet');
   sh.querySelectorAll('#s-int button').forEach(b => b.addEventListener('click', () => {
@@ -922,6 +950,12 @@ applyWakeLock();
 if (ANDROID) {
   // Retour au premier plan : données fraîches + bandeau widget à jour
   window.__androidResume = () => { renderInstall(); refresh().then(schedule); };
+  // Nouvelle version de l'interface téléchargée par l'appli : on recharge si on n'est pas en pleine saisie
+  window.__androidUpdated = () => {
+    if (state.view.name === 'board' && !state.sheetOpen) { location.reload(); return; }
+    toast(`<b>Mise à jour prête</b><span>Nouvelle version de l'appli téléchargée.</span><button class="btn small primary" style="margin-top:8px" onclick="location.reload()">Appliquer</button>`, 'won');
+  };
+  checkApkUpdate();
   // Réponse à la demande d'autorisation des notifications
   window.__androidNotif = ok => {
     settings.notif = !!ok; saveSettings();

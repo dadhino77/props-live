@@ -1,10 +1,15 @@
-# Publie le dossier web/ sur GitHub Pages à chaque push sur main.
+# Publie le dossier web/ sur GitHub Pages :
+# - à chaque push (interface, analyse),
+# - chaque matin à 11 h UTC, après les matchs de la nuit, pour recalculer la défense par poste.
+# L'appli Android lit web/version.json pour savoir s'il y a une nouvelle version de l'interface.
 name: Publier la version web
 
 on:
   push:
     branches: [main]
-    paths: ['web/**', '.github/workflows/pages.yml']
+    paths: ['web/**', 'scripts/**', '.github/workflows/pages.yml']
+  schedule:
+    - cron: '0 11 * * *'
   workflow_dispatch:
 
 permissions:
@@ -14,7 +19,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -24,6 +29,17 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Défense par poste (toutes les feuilles de match de la saison)
+        run: node scripts/build-dvp.mjs web/data/dvp.json
+        continue-on-error: true
+      - name: Numéro de version de l'interface (empreinte des fichiers)
+        run: |
+          V=$(cat web/index.html web/app.js web/tips.js web/style.css web/manifest.webmanifest | sha256sum | cut -c1-16)
+          echo "{\"version\":\"$V\"}" > web/version.json
+          cat web/version.json
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -22,6 +22,14 @@ const MARKETS = {
 };
 const STAT_MARKET = Object.fromEntries(Object.values(MARKETS).map(m => [m.stat, m]));
 
+// Défense par poste, recalculée chaque nuit par GitHub (scripts/build-dvp.mjs)
+const DVP_URL = 'https://dadhino77.github.io/props-live/data/dvp.json';
+const POS_LABEL = { G: 'les arrières', F: 'les ailiers', C: 'les pivots' };
+const normPos = p => {
+  const c = String(p || '').toUpperCase();
+  return c.includes('C') && !c.includes('G') ? 'C' : c.includes('G') ? 'G' : c.includes('F') ? 'F' : null;
+};
+
 const tipsState = { data: null, loading: false, progress: [0, 0], error: null };
 
 /* ------------------------------------------------------------------ outils */
@@ -84,7 +92,9 @@ async function loadProps(gid) {
     const k = x.current?.target?.value;
     const o = parseFloat(x.odds?.decimal?.value);
     if (!aid || !(k > 0) || !(o > 1)) continue;
-    ((raw[aid] ||= {})[m.stat] ||= []).push({ k, o });
+    // Cote d'ouverture (seulement si le palier n'a pas changé depuis) → mouvement du marché
+    const oOpen = x.open?.target?.value === k ? parseFloat(x.odds?.decimal?.open) || null : null;
+    ((raw[aid] ||= {})[m.stat] ||= []).push({ k, o, oOpen });
   }
   const out = {};
   for (const [aid, stats] of Object.entries(raw)) {
@@ -136,7 +146,7 @@ async function loadGameLog(aid) {
         const s = ev.stats || [];
         const n = k => parseFloat(s[ix(k)]) || 0;
         const tp = String(s[ix('threePointFieldGoalsMade-threePointFieldGoalsAttempted')] || '0-0').split('-');
-        const r = { date: meta.gameDate, min: n('minutes'), PTS: n('points'), REB: n('totalRebounds'), AST: n('assists'), '3PM': parseInt(tp[0], 10) || 0 };
+        const r = { date: meta.gameDate, opp: meta.opponent?.abbreviation, min: n('minutes'), PTS: n('points'), REB: n('totalRebounds'), AST: n('assists'), '3PM': parseInt(tp[0], 10) || 0 };
         r.PRA = r.PTS + r.REB + r.AST;
         if (r.date) rows.push(r);
       }
@@ -189,7 +199,10 @@ async function buildTips(onStep) {
   const games = (sb.events || []).map(e => parseGame(e.id, e.competitions[0], e.status)).filter(g => g.state === 'pre');
   if (!games.length) return { day, at: Date.now(), games: 0, players: 0, picks: [] };
 
-  const [stand, scorers] = await Promise.all([loadStandings(), loadScorers().catch(() => ({}))]);
+  const [stand, scorers, dvp] = await Promise.all([
+    loadStandings(), loadScorers().catch(() => ({})),
+    getJSON(DVP_URL).catch(() => getJSON('data/dvp.json')).catch(() => null),
+  ]);
   const perGame = await pool(games, 4, async g => {
     const [ctx, props] = await Promise.all([loadGameContext(g).catch(() => ({ total: null })), loadProps(g.id).catch(() => ({}))]);
     await Promise.allSettled(g.teams.map(t => getRoster(t.id)));
@@ -233,25 +246,40 @@ async function buildTips(onStep) {
     const myPpg = scorers[c.aid]?.ppg || 0;
     const isTop = myPpg > 0 && myPpg >= (teamTop[2] || 0);
     const usage = outPts > 0 ? 1 + Math.min(0.10, 0.003 * outPts) * (isTop ? 1 : 0.5) : 1;
+    // Défense par poste de l'adversaire (arrières / ailiers / pivots)
+    const pos = normPos(c.player.pos);
+    const dTeam = pos && dvp?.teams?.[c.opp.id]?.[pos], dLg = pos && dvp?.league?.[pos];
 
     for (const [stat, ladders] of Object.entries(c.markets)) {
       const m = STAT_MARKET[stat];
       const statUsage = stat === 'REB' ? 1 + (usage - 1) * 0.4 : usage;
-      const factor = (1 + m.team * (teamF - 1)) * blow * (b2b ? 0.97 : 1) * statUsage;
+      let dvpF = 1, dvpInfo = null;
+      if (dTeam && dLg?.[stat] > 0) {
+        const ratio = dTeam[stat] / dLg[stat];
+        // Pour les points, la défense globale est déjà dans le total du match : on ne garde
+        // que ce qui est propre au poste. Rebonds et passes : l'écart au poste compte en entier.
+        const sumT = ['G', 'F', 'C'].reduce((s, p) => s + (dvp.teams[c.opp.id][p]?.[stat] || 0), 0);
+        const sumL = ['G', 'F', 'C'].reduce((s, p) => s + (dvp.league[p]?.[stat] || 0), 0);
+        const rel = stat === 'REB' || stat === 'AST' || !(sumT > 0 && sumL > 0) ? ratio : ratio / (sumT / sumL);
+        dvpF = Math.min(1.08, Math.max(0.92, 1 + 0.5 * (rel - 1)));
+        dvpInfo = { pos, allowed: dTeam[stat], rank: dTeam.rank?.[stat], n: dvp.teamsCount || 30 };
+      }
+      const factor = (1 + m.team * (teamF - 1)) * blow * (b2b ? 0.97 : 1) * statUsage * dvpF;
       const pr = project(log, stat, factor);
       if (!pr || pr.expMin < 20) continue;
       const last20 = log.slice(0, 20);
-      for (const { k, o } of ladders) {
+      const h2h = log.filter(g => g.opp && g.opp === c.opp.abbr).map(g => g[stat]);
+      for (const { k, o, oOpen } of ladders) {
         if (o < 1.25 || o > 4) continue;
         const hits = last20.filter(g => g[stat] >= k).length;
         // Modèle (75 %) + taux de réussite réel sur les 20 derniers matchs (25 %, lissé)
         const pRaw = 0.75 * pAtLeast(k, pr.mu, pr.variance) + 0.25 * (hits + 1) / (last20.length + 2);
         entries.push({
           aid: c.aid, name: c.player.name, inj: c.player.inj, teamId: c.team.id, teamAbbr: c.team.abbr,
-          oppAbbr: c.opp.abbr, home: c.team.home, game: c.g, stat, k, o, pRaw, pMarket: 0.95 / o,
+          oppAbbr: c.opp.abbr, home: c.team.home, game: c.g, stat, k, o, oOpen, h2h, pRaw, pMarket: 0.95 / o,
           mu: pr.mu, sd: Math.sqrt(pr.variance), expMin: pr.expMin, hits, of: last20.length,
           l5: avg(log.slice(0, 5), stat), season: avg(log, stat), ppg: myPpg,
-          ctx: { teamF, blow, b2b, outMates: outMates.map(p => ({ name: p.name, ppg: scorers[p.id].ppg })), oppRank: oStats?.defRank, oppPA: oStats?.pa, total: c.ctx.total, spread: c.ctx.spread, implied: c.ctx.implied?.[c.team.id], teamPF: tStats?.pf },
+          ctx: { teamF, blow, b2b, dvp: dvpInfo, outMates: outMates.map(p => ({ name: p.name, ppg: scorers[p.id].ppg })), oppRank: oStats?.defRank, oppPA: oStats?.pa, total: c.ctx.total, spread: c.ctx.spread, implied: c.ctx.implied?.[c.team.id], teamPF: tStats?.pf },
         });
       }
     }
@@ -277,6 +305,7 @@ async function buildTips(onStep) {
     e.o >= 1.3 && e.o <= 3.2
     && Math.abs(e.pModel - e.pMarket) <= 0.2 // gros écart = donnée faussée ou info qu'on n'a pas (blessure…)
     && (e.hits + 1) / (e.of + 2) >= e.p - 0.12 // le passé récent doit confirmer
+    && !(e.oOpen && e.o / e.oOpen >= 1.12) // la cote a monté depuis l'ouverture : les parieurs avertis jouent contre
     && e.p >= 0.5 && e.ev >= 0.03);
 
   // Repères stars : pour chaque gros scoreur, le palier de points à ~65 % de chances
@@ -311,6 +340,13 @@ function explain(p) {
   const form = p.season > 0 ? p.l5 / p.season - 1 : 0;
   if (form >= 0.1) out.push(['ok', `En forme : ${num1(p.l5)} ${m.short} sur ses 5 derniers (moyenne ${num1(p.season)})`]);
   else if (form <= -0.1) out.push(['warn', `Moins bien récemment : ${num1(p.l5)} ${m.short} sur ses 5 derniers (moyenne ${num1(p.season)})`]);
+  // Défense par poste : rang 1 = l'équipe qui concède le moins à ce poste
+  const d = c.dvp;
+  if (d?.rank) {
+    const vs = `${POS_LABEL[d.pos]} (${num1(d.allowed)} ${m.short} concédés par match à ce poste)`;
+    if (d.rank >= d.n - 6) out.push(['ok', `${esc(p.oppAbbr)} : ${d.rank}e défense sur ${d.n} contre ${vs}`]);
+    else if (d.rank <= 7) out.push(['warn', `${esc(p.oppAbbr)} : ${d.rank === 1 ? 'meilleure' : `${d.rank}e meilleure`} défense contre ${vs}`]);
+  }
   if (c.oppRank >= 21) out.push(['ok', `${esc(p.oppAbbr)} : ${c.oppRank}e défense de la ligue (${num1(c.oppPA)} pts encaissés)`]);
   else if (c.oppRank && c.oppRank <= 8) out.push(['warn', `${esc(p.oppAbbr)} : ${c.oppRank}e meilleure défense (${num1(c.oppPA)} pts encaissés)`]);
   if (c.implied && c.teamPF) {
@@ -322,6 +358,15 @@ function explain(p) {
   if (c.spread >= 11) out.push(['warn', `Écart prévu de ${num1(c.spread)} pts : risque de sortie anticipée`]);
   if (c.b2b) out.push(['warn', '2e match en 2 soirs : fatigue possible']);
   if (p.inj) out.push(['warn', `Statut ${esc(INJ[p.inj] || p.inj)} : vérifie qu'il joue avant de parier`]);
+  // Mouvement de cote depuis l'ouverture : quand elle baisse, les parieurs avertis jouent ce palier
+  if (p.oOpen && Math.abs(p.oOpen - p.o) / p.oOpen >= 0.07) {
+    if (p.o < p.oOpen) out.push(['ok', `Cote en baisse chez DraftKings (${odd(p.oOpen)} → ${odd(p.o)}) : l'argent va dans ce sens`]);
+    else out.push(['warn', `Cote en hausse chez DraftKings (${odd(p.oOpen)} → ${odd(p.o)}) : le marché doute`]);
+  }
+  if (p.h2h?.length) {
+    const v = p.h2h.slice(0, 4);
+    out.push(['info', `Contre ${esc(p.oppAbbr)} cette saison : ${v.length > 1 ? `${v.slice(0, -1).join(', ')} et ${v[v.length - 1]}` : v[0]} ${m.short}`]);
+  }
   out.push(['info', `Projection ${num1(p.mu)} ${m.short} (± ${num1(p.sd)}) en ${Math.round(p.expMin)} min`]);
   return out;
 }
@@ -545,7 +590,7 @@ function pickCard(p, i) {
 function tipsFooter() {
   return `<details class="tips-method">
       <summary>Comment sont choisis ces paliers ?</summary>
-      <p>Pour chaque joueur proposé par le bookmaker : son rythme par minute sur ses 20 derniers matchs (les plus récents comptent plus) × les minutes qu'il joue en ce moment. On ajuste avec les points attendus pour son équipe ce soir (total et écart du match), la défense adverse, les absences de coéquipiers, le risque de match plié et la fatigue (2 matchs en 2 soirs).</p>
+      <p>Pour chaque joueur proposé par le bookmaker : son rythme par minute sur ses 20 derniers matchs (les plus récents comptent plus) × les minutes qu'il joue en ce moment. On ajuste avec les points attendus pour son équipe ce soir (total et écart du match), la défense adverse, sa défense contre le poste du joueur (arrières, ailiers ou pivots, recalculée chaque nuit sur toutes les feuilles de match de la saison), les absences de coéquipiers, le risque de match plié et la fatigue (2 matchs en 2 soirs). Le mouvement de la cote depuis l'ouverture et les matchs déjà joués contre cet adversaire sont affichés en plus.</p>
       <p>On en tire la probabilité de chaque palier, mélangée à celle du marché (les bookmakers sont bons : ça évite les fausses bonnes affaires). La <b>value</b> compare cette probabilité à la cote DraftKings. On garde le meilleur palier par joueur, 3 maximum par match.</p>
     </details>
     <div class="tips-warn">

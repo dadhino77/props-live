@@ -375,3 +375,5 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .rec-bet { color: var(--muted); white-space: nowrap; }
 .rec-res { font-weight: 700; min-width: 44px; text-align: right; }
 .record .fine { text-align: left; margin: 8px 2px 0; }
+
+a.btn { text-decoration: none; }
