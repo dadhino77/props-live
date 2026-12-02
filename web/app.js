@@ -448,10 +448,14 @@ function clockText(g) {
 function detectChanges() {
   const now = Date.now();
   const alerted = new Set();
+  const scored = [];
   for (const b of bets) {
     const ev = evaluate(b);
     const prev = prevValues[b.id];
-    if (prev != null && ev.value > prev) flashes[b.id] = { d: ev.value - prev, until: now + 6000 };
+    if (prev != null && ev.value > prev) {
+      flashes[b.id] = { d: ev.value - prev, until: now + 6000 };
+      if (ev.g?.state === 'in') scored.push({ b, ev, d: ev.value - prev });
+    }
     prevValues[b.id] = ev.value;
 
     const g = ev.g;
@@ -483,7 +487,62 @@ function detectChanges() {
       }
     }
   }
+  if (scored.length) announceScores(scored);
 }
+
+/* ---------------------------------------------------------------- paniers marqués */
+// Quand un joueur suivi marque : bandeau en haut de l'écran (si sa carte n'est pas visible)
+// et ligne « Derniers paniers » en haut de Mes paris. Toucher l'un ou l'autre amène au pari.
+const scoreFeed = []; // { betId, name, d, unit, at }
+
+function announceScores(scored) {
+  const seen = new Set();
+  for (const { b, ev, d } of scored) {
+    if (seen.has(b.athleteId)) continue; // plusieurs paris sur le même joueur : un seul bandeau
+    seen.add(b.athleteId);
+    const unit = STAT[b.stat].unit;
+    scoreFeed.unshift({ betId: b.id, name: b.name, d, unit, at: Date.now() });
+    if (betCardVisible(b.id)) continue;
+    const el = toast(`<b>🏀 +${d} ${esc(unit)} · ${esc(b.name)}</b><span>${ev.value} / ${fmt(b.line)} ${esc(unit)} · ${esc(clockText(ev.g))} — touche pour voir</span>`, 'score', 4000);
+    el.addEventListener('click', () => { el.remove(); goToBet(b.id); });
+  }
+  scoreFeed.splice(10);
+  renderScoreFeed();
+}
+
+function betCardVisible(id) {
+  if (state.view.name !== 'board' || document.hidden) return false;
+  const el = document.querySelector(`.bet[data-id="${CSS.escape(id)}"]`);
+  if (!el) return false;
+  const r = el.getBoundingClientRect(), top = ($('.tabs')?.getBoundingClientRect().bottom || 110);
+  return r.top >= top && r.bottom <= window.innerHeight;
+}
+
+// Amène à la carte du pari (depuis n'importe quel onglet) et la fait briller
+function goToBet(id) {
+  const show = () => {
+    const el = document.querySelector(`.bet[data-id="${CSS.escape(id)}"]`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.remove('pulse');
+    void el.offsetWidth; // relance l'animation
+    el.classList.add('pulse');
+  };
+  if (state.view.name === 'board') show();
+  else { goHome(); setTimeout(show, 450); }
+}
+
+const agoText = t => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${Math.max(s, 1)} s` : `${Math.floor(s / 60)} min`; };
+
+function renderScoreFeed() {
+  const el = $('#score-feed');
+  if (!el) return;
+  const recent = scoreFeed.filter(e => Date.now() - e.at < 10 * 60e3 && bets.some(b => b.id === e.betId)).slice(0, 4);
+  el.innerHTML = recent.length ? `<span class="sf-title">🏀 Derniers paniers</span>${recent.map(e =>
+    `<button class="sf-chip" data-act="goto-bet" data-id="${esc(e.betId)}"><b>+${e.d}</b> ${esc(e.name.split(' ').slice(-1)[0])}<small>${agoText(e.at)}</small></button>`).join('')}` : '';
+  el.hidden = !recent.length;
+}
+setInterval(renderScoreFeed, 15000);
 
 function schedule() {
   clearTimeout(timer);
@@ -541,14 +600,15 @@ async function autoClean() {
 }
 
 /* ---------------------------------------------------------------- notifications & co */
-function toast(html, kind = '') {
+function toast(html, kind = '', ms = 4800) {
   const box = $('#toasts');
   const el = document.createElement('div');
   el.className = 'toast ' + kind;
   el.innerHTML = html;
   box.appendChild(el);
-  setTimeout(() => el.classList.add('out'), 4800);
-  setTimeout(() => el.remove(), 5300);
+  setTimeout(() => el.classList.add('out'), ms);
+  setTimeout(() => el.remove(), ms + 500);
+  return el;
 }
 
 async function notify(title, body, kind) {
@@ -623,9 +683,11 @@ function renderBoard() {
     </header>
     ${tabsHTML('board')}
     <div id="install-slot"></div>
+    <div id="score-feed" class="score-feed" hidden></div>
     <main id="board" class="board"></main>
     <button class="fab" data-act="add" aria-label="Ajouter un pari">${ICON.plus}<span>Ajouter</span></button>`;
   renderInstall();
+  renderScoreFeed();
   renderBoardBody();
   updateSync();
 }
@@ -1222,6 +1284,7 @@ app.addEventListener('click', async e => {
   else if (act === 'settings') openSettings();
   else if (act.startsWith('tab-')) switchTab(act.slice(4));
   else if (act === 'history-refresh') { tipsState.log = null; renderHistory(); }
+  else if (act === 'goto-bet') goToBet(t.dataset.id);
   else if (act === 'tips-refresh') loadTips(true);
   else if (act === 'follow') followPick(Number(t.dataset.i), t.dataset.src || 'picks');
   else if (act === 'install' && installEvt) { installEvt.prompt(); installEvt = null; renderInstall(); }
