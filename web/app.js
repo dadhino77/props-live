@@ -418,6 +418,19 @@ function applySummary(id, { game, players, injuries }) {
   cache.injuries[id] = inj;
 }
 
+// « 1 point », « 2 rebonds »…
+function nearText(left, stat) {
+  const words = { PTS: ['point', 'points'], REB: ['rebond', 'rebonds'], AST: ['passe', 'passes'], '3PM': ['panier à 3', 'paniers à 3'], STL: ['interception', 'interceptions'], BLK: ['contre', 'contres'] };
+  const w = words[stat];
+  return w ? `${left} ${left > 1 ? w[1] : w[0]}` : `${left} (${STAT[stat]?.unit || stat})`;
+}
+// « Q4 3:12 », « Mi-temps »…
+function clockText(g) {
+  if (g.sname === 'STATUS_HALFTIME') return 'Mi-temps';
+  const per = g.period <= 4 ? `Q${g.period}` : g.period === 5 ? 'Prol.' : `Prol. ${g.period - 4}`;
+  return g.sname === 'STATUS_END_PERIOD' ? `Fin ${per}` : `${per} ${g.clock}`;
+}
+
 function detectChanges() {
   const now = Date.now();
   const alerted = new Set();
@@ -436,6 +449,12 @@ function detectChanges() {
     if (isDone(ev.status) && fresh && claim(`${b.gameId}:${b.id}:${b.stat}${b.side}${fmt(b.line)}:${ev.status}`)) {
       const t = { won: '✅ Pari validé', lost: '❌ Pari perdu', push: '↩︎ Remboursé', void: '⚪ Pari annulé' }[ev.status];
       notify(`${t} · ${b.name}`, `${ev.value} ${st.unit} — ${line}`, ev.status);
+    }
+    // « Presque » : il ne manque plus que 1 ou 2 pour valider un « plus de » (clé identique côté Android)
+    const left = ev.target - ev.value;
+    if (g.state === 'in' && ev.status === 'live' && b.side === 'over' && left >= 1 && left <= 2
+        && claim(`${b.gameId}:${b.id}:${b.stat}${fmt(b.line)}:near`)) {
+      notify(`🔥 ${b.name} : plus que ${nearText(left, b.stat)} !`, `${ev.value} / ${fmt(b.line)} ${st.unit} · ${clockText(g)}`, 'warn');
     }
     // Alertes fautes (une seule fois par joueur et par match)
     const pf = ev.p?.s?.PF || 0;
@@ -600,6 +619,16 @@ function renderInstall() {
   if (!slot) return;
   if (ANDROID && apkUpdate) { // le widget ou les notifications ont changé : nouvel APK à installer
     slot.innerHTML = `<div class="install"><span>Nouvelle version de l'appli (${esc(apkUpdate)}) pour le widget et les alertes</span><a class="btn small primary" href="${APK_URL}">Télécharger</a></div>`;
+    return;
+  }
+  // Juste après une mise à jour de l'APK : certains écrans d'accueil Android retirent alors le widget.
+  const appV = ANDROID && typeof ANDROID.appVersion === 'function' ? ANDROID.appVersion() : '';
+  const seenV = localStorage.getItem('pl.lastAppVersion');
+  if (appV && !seenV) localStorage.setItem('pl.lastAppVersion', appV); // premier lancement : rien à signaler
+  else if (appV && seenV !== appV) {
+    let canPin = false;
+    try { canPin = ANDROID.canPinWidget(); } catch { /* ignore */ }
+    slot.innerHTML = `<div class="install"><span>Appli mise à jour (${esc(appV)}). Le widget a disparu de ton écran d'accueil ?</span><span class="install-actions"><button class="btn small ghost" data-act="appv-ok">Non</button>${canPin ? '<button class="btn small primary" data-act="widget-readd">Le remettre</button>' : ''}</span></div>`;
     return;
   }
   if (ANDROID) { // proposer le widget tant qu'il n'est pas posé
@@ -1125,6 +1154,11 @@ app.addEventListener('click', async e => {
   else if (act === 'install' && installEvt) { installEvt.prompt(); installEvt = null; renderInstall(); }
   else if (act === 'widget') { try { ANDROID.pinWidget(); } catch { /* ignore */ } }
   else if (act === 'widget-off') { settings.widgetHintOff = true; saveSettings(); renderInstall(); }
+  else if (act === 'appv-ok' || act === 'widget-readd') {
+    try { localStorage.setItem('pl.lastAppVersion', ANDROID.appVersion()); } catch { /* ignore */ }
+    if (act === 'widget-readd') { try { ANDROID.pinWidget(); } catch { /* ignore */ } }
+    renderInstall();
+  }
   else if (act === 'day') {
     state.day = shiftDay(state.day, Number(t.dataset.d));
     $('#daylabel').textContent = dayLabel(state.day);

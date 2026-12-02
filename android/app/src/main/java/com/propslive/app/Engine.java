@@ -567,6 +567,21 @@ final class Engine {
         c.getSystemService(NotificationManager.class).notify(NOTIF_TIPS, n);
     }
 
+    // « 1 point », « 2 rebonds »…
+    private static String nearText(int left, String stat) {
+        String one, many;
+        switch (stat) {
+            case "PTS": one = "point"; many = "points"; break;
+            case "REB": one = "rebond"; many = "rebonds"; break;
+            case "AST": one = "passe"; many = "passes"; break;
+            case "3PM": one = "panier à 3"; many = "paniers à 3"; break;
+            case "STL": one = "interception"; many = "interceptions"; break;
+            case "BLK": one = "contre"; many = "contres"; break;
+            default: return left + " (" + unit(stat) + ")";
+        }
+        return left + " " + (left > 1 ? many : one);
+    }
+
     private static String tipUnit(String stat) {
         switch (stat) {
             case "REB": return "reb";
@@ -625,6 +640,13 @@ final class Engine {
                     }
                     alert(c, t + name, e.value + " " + unit(stat) + " — " + line, col);
                 }
+            }
+            // « Presque » : plus que 1 ou 2 pour valider un « plus de » (même clé que l'appli web)
+            int left = e.target - e.value;
+            if ("in".equals(state) && "live".equals(e.status) && "over".equals(b.optString("side")) && left >= 1 && left <= 2
+                    && claim(c, gid + ":" + b.optString("id") + ":" + stat + fmt(b.optDouble("line")) + ":near") && on) {
+                alert(c, "🔥 " + name + " : plus que " + nearText(left, stat) + " !",
+                        e.value + " / " + fmt(b.optDouble("line")) + " " + unit(stat) + " · " + gameStatus(e.g), C_ACCENT);
             }
             JSONObject s = e.p == null ? null : e.p.optJSONObject("s");
             int pf = s == null ? 0 : s.optInt("PF");
