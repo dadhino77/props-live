@@ -399,3 +399,26 @@ a.btn { text-decoration: none; }
 .sync-link { color: var(--accent); font-size: 13.5px; font-weight: 600; text-decoration: none; }
 
 .apk-note { margin: 4px 0 0; text-align: center; }
+
+/* ------------------------------------------------ onglet Historique */
+.tabs { grid-template-columns: repeat(3, 1fr); }
+.tabs button { font-size: 14px; gap: 6px; padding: 9px 4px; }
+.record-mini { width: 100%; display: flex; align-items: center; gap: 12px; text-align: left; margin: 0 0 12px; padding: 12px 14px; background: var(--s1); border: 1px solid var(--line); border-radius: 16px; }
+.record-mini > span svg { color: var(--accent); }
+.record-mini div { flex: 1; min-width: 0; }
+.record-mini b { display: block; font-size: 14.5px; }
+.record-mini small { color: var(--muted); font-size: 12.5px; }
+.record-mini i { font-style: normal; font-size: 22px; color: var(--dim); }
+.hist-title { margin: 18px 4px 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.hist-day { background: var(--s1); border: 1px solid var(--line); border-radius: 16px; padding: 4px 12px; margin-bottom: 10px; }
+.hist-day summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 0; cursor: pointer; }
+.hist-day summary::-webkit-details-marker { display: none; }
+.hist-when { min-width: 0; }
+.hist-when b { display: block; font-size: 15px; }
+.hist-when small { color: var(--muted); font-size: 12px; }
+.hist-score { display: flex; align-items: center; gap: 8px; flex: none; font-weight: 800; font-size: 14px; }
+.hist-score b { font-size: 14px; }
+.hist-bar { display: flex; height: 6px; border-radius: 99px; overflow: hidden; margin: 0 0 6px; background: var(--s3); }
+.hist-bar .w { background: var(--won); }
+.hist-bar .l { background: var(--lost); }
+.hist-note { text-align: left; margin: 10px 4px 20px; }

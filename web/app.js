@@ -120,13 +120,27 @@ const ICON = {
   ball: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3v18M5.6 5.6c3 2.6 3 10.2 0 12.8M18.4 5.6c-3 2.6-3 10.2 0 12.8"/></svg>',
   target: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="0.8"/></svg>',
   list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>',
+  history: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3 4v4.5h4.5M12 7.5V12l3 2"/></svg>',
 };
 
-// Onglets sous l'en-tête : mes paris suivis / conseils du soir (tips.js)
+// Onglets sous l'en-tête : mes paris suivis / conseils du soir / historique des conseils (tips.js)
 const tabsHTML = active => `<nav class="tabs">
   <button class="${active === 'board' ? 'on' : ''}" data-act="tab-board">${ICON.list}Mes paris</button>
   <button class="${active === 'tips' ? 'on' : ''}" data-act="tab-tips">${ICON.target}Conseils</button>
+  <button class="${active === 'history' ? 'on' : ''}" data-act="tab-history">${ICON.history}Historique</button>
 </nav>`;
+
+// Les onglets Conseils / Historique s'ouvrent « au-dessus » de Mes paris : le bouton retour d'Android y ramène.
+function switchTab(name) {
+  const cur = state.view.name;
+  if (name === cur) return;
+  if (name === 'board') { goBack(); return; }
+  if (cur === 'board') { navigate({ name }); return; }
+  state.view = { name };
+  history.replaceState({ v: state.view, depth: history.state?.depth || 1 }, '');
+  render();
+  window.scrollTo(0, 0);
+}
 
 /* ---------------------------------------------------------------- utils */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -546,6 +560,7 @@ function render() {
   if (v === 'games') renderGames();
   else if (v === 'players') renderPlayers(state.view.gameId);
   else if (v === 'tips') renderTips();
+  else if (v === 'history') renderHistory();
   else renderBoard();
 }
 
@@ -1154,8 +1169,8 @@ app.addEventListener('click', async e => {
     schedule();
   }
   else if (act === 'settings') openSettings();
-  else if (act === 'tab-tips' && state.view.name !== 'tips') navigate({ name: 'tips' });
-  else if (act === 'tab-board' && state.view.name !== 'board') goBack();
+  else if (act.startsWith('tab-')) switchTab(act.slice(4));
+  else if (act === 'history-refresh') { tipsState.log = null; renderHistory(); }
   else if (act === 'tips-refresh') loadTips(true);
   else if (act === 'follow') followPick(Number(t.dataset.i), t.dataset.src || 'picks');
   else if (act === 'install' && installEvt) { installEvt.prompt(); installEvt = null; renderInstall(); }

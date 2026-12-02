@@ -580,48 +580,110 @@ const REC_SHORT = { PTS: 'pts', REB: 'reb', AST: 'pd', PRA: 'P+R+P', '3PM': '3pt
 const shortDay = iso => new Date(iso + 'T12:00:00Z').toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 const euros = v => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2).replace('.', ',')} €`;
 
-function recordSection() {
+// Petit résumé dans l'onglet Conseils, qui mène à l'onglet Historique
+function recordMini() {
+  const r = recordStats(tipsState.log || {}, myOdds());
+  const txt = !r.all.length ? 'Le serveur enregistre ses conseils et les vérifie après les matchs.'
+    : r.settled ? `Depuis le ${shortDay(r.since)} : <span class="pos">${r.won} ✓</span> · <span class="neg">${r.lost} ✗</span> (${pct(r.hit)}) · <b class="${r.profit >= 0 ? 'pos' : 'neg'}">${euros(r.profit)}</b>`
+    : `${r.pending} conseil${r.pending > 1 ? 's' : ''} en attente du résultat des matchs`;
+  return `<button class="record-mini" data-act="tab-history">
+    <span>${ICON.history}</span><div><b>Historique des conseils</b><small>${txt}</small></div><i>›</i>
+  </button>`;
+}
+
+/* ------------------------------------------------------------------ onglet Historique */
+// Si le serveur est en retard, l'appli vérifie elle-même les conseils en attente (affichage seulement :
+// le bilan officiel reste celui du serveur, qui confirmera au passage suivant).
+async function settlePendingLocally() {
+  const log = tipsState.log || {};
+  const late = Object.values(log).some(e => !e.result && Date.now() - new Date(e.date).getTime() > 3 * 3600e3);
+  if (!late) return 0;
+  const copy = JSON.parse(JSON.stringify(log));
+  const n = await settleLog(copy).catch(() => 0);
+  if (n) { tipsState.log = copy; tipsState.localSettled = n; }
+  return n;
+}
+
+function renderHistory() {
+  app.innerHTML = `
+    <header class="bar">
+      <div class="brand">${ICON.ball}<span>Props <em>Live</em></span></div>
+      <div class="bar-actions">
+        <button class="icon-btn" data-act="history-refresh" aria-label="Actualiser l'historique">${ICON.refresh}</button>
+        <button class="icon-btn" data-act="settings" aria-label="Réglages">${ICON.gear}</button>
+      </div>
+    </header>
+    ${tabsHTML('history')}
+    <main id="history" class="tips"></main>`;
+  if (tipsState.log) renderHistoryBody();
+  else $('#history').innerHTML = `<div class="loading">Chargement de l'historique…</div>`;
+  tipsState.localSettled = 0;
+  loadLog()
+    .then(() => { if (state.view.name === 'history') renderHistoryBody(); return settlePendingLocally(); })
+    .then(n => { if (n && state.view.name === 'history') renderHistoryBody(); });
+}
+
+function renderHistoryBody() {
+  const el = $('#history');
+  if (!el) return;
   const r = recordStats(tipsState.log || {}, myOdds());
   const sc = selfCorrection(tipsState.log || {});
-  const auto = sc.active
-    ? `Auto-correction active : les probabilités sont recalées sur la réussite réelle (${pct(sc.actual)} contre ${pct(sc.expected)} annoncés).`
-    : `Auto-correction : elle s'activera à ${SELF_CORRECTION_MIN} conseils vérifiés (${sc.n} pour l'instant).`;
   if (!r.all.length) {
-    return `<section class="record empty-record"><b>Bilan des conseils</b>
-      <p>Chaque soir, le serveur enregistre ses conseils avec leur cote puis les vérifie après les matchs. Le bilan se remplit tout seul, même si tu n'ouvres pas l'appli.</p></section>`;
+    el.innerHTML = `<div class="empty small"><h2>Pas encore d'historique</h2><p>Chaque soir, le serveur enregistre ses conseils avec leur cote, puis les vérifie après les matchs. Ils apparaîtront ici nuit par nuit.</p></div>`;
+    return;
   }
+  const verdict = r.settled < 30
+    ? 'Encore trop tôt pour juger : il faut au moins une centaine de conseils pour séparer la méthode de la chance.'
+    : r.hit >= r.expected - 0.03 ? 'La réussite colle aux probabilités annoncées : le modèle est bien calibré.'
+    : 'La réussite est en dessous des probabilités annoncées : le modèle est trop optimiste, prudence.';
+  const auto = sc.active
+    ? `Auto-correction active : probabilités recalées sur la réussite réelle (${pct(sc.actual)} contre ${pct(sc.expected)} annoncés).`
+    : `Auto-correction : s'activera à ${SELF_CORRECTION_MIN} conseils vérifiés (${sc.n} pour l'instant).`;
+
+  const top = `<section class="record">
+    <div class="rec-top"><b>Bilan global</b><small>depuis le ${shortDay(r.since)}</small></div>
+    ${r.settled ? `<div class="rec-kpis">
+      <div><small>Validés</small><b class="pos">${r.won}</b><span>sur ${r.settled} vérifiés</span></div>
+      <div><small>Réussite</small><b>${pct(r.hit)}</b><span>attendu ${pct(r.expected)}</span></div>
+      <div><small>Résultat</small><b class="${r.profit >= 0 ? 'pos' : 'neg'}">${euros(r.profit)}</b><span>1 € par conseil</span></div>
+    </div>
+    ${r.mine ? `<p class="rec-mine">À tes cotes (${r.mine} conseil${r.mine > 1 ? 's' : ''}) : <b class="${r.myProfit >= 0 ? 'pos' : 'neg'}">${euros(r.myProfit)}</b>, rentabilité ${r.myRoi >= 0 ? '+' : ''}${Math.round(r.myRoi * 100)} %</p>` : ''}
+    <p class="rec-verdict">${verdict}</p>` : ''}
+    <p class="rec-verdict">${auto}</p>
+    ${tipsState.localSettled ? `<p class="rec-verdict">${tipsState.localSettled} résultat${tipsState.localSettled > 1 ? 's' : ''} vérifié${tipsState.localSettled > 1 ? 's' : ''} par ton téléphone en attendant le serveur.</p>` : ''}
+  </section>`;
+
   const days = {};
   for (const e of r.all) (days[e.day] ||= []).push(e);
   const icon = { won: '✓', lost: '✗', void: '–' };
-  const rows = Object.keys(days).sort().reverse().map(day => {
-    const list = days[day].sort((a, b) => (a.result ? 1 : 0) - (b.result ? 1 : 0) || a.name.localeCompare(b.name));
-    const dayProfit = list.reduce((s, e) => s + (e.result === 'won' ? e.o - 1 : e.result === 'lost' ? -1 : 0), 0);
-    const done = list.some(e => e.result === 'won' || e.result === 'lost');
-    return `<div class="rec-day"><div class="rec-day-head"><b>Nuit du ${shortDay(day)}</b>${done ? `<span class="${dayProfit >= 0 ? 'pos' : 'neg'}">${euros(dayProfit)}</span>` : ''}</div>
+  const rank = e => (!e.result ? 0 : e.result === 'won' ? 1 : e.result === 'lost' ? 2 : 3);
+  const nights = Object.keys(days).sort().reverse().map((day, idx) => {
+    const list = days[day].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+    const won = list.filter(e => e.result === 'won').length, lost = list.filter(e => e.result === 'lost').length;
+    const voids = list.filter(e => e.result === 'void').length, pending = list.filter(e => !e.result).length;
+    const profit = list.reduce((s, e) => s + (e.result === 'won' ? e.o - 1 : e.result === 'lost' ? -1 : 0), 0);
+    const done = won + lost;
+    const expected = done ? list.filter(e => e.result === 'won' || e.result === 'lost').reduce((s, e) => s + e.p, 0) / done : 0;
+    return `<details class="hist-day" ${idx < 2 ? 'open' : ''}>
+      <summary>
+        <div class="hist-when"><b>Nuit du ${shortDay(day)}</b><small>${list.length} conseil${list.length > 1 ? 's' : ''}${done ? ` · réussite ${pct(won / done)} (attendu ${pct(expected)})` : ''}</small></div>
+        <div class="hist-score">
+          ${done ? `<span class="pos">${won} ✓</span><span class="neg">${lost} ✗</span>` : ''}${voids ? `<span class="muted">${voids} –</span>` : ''}${pending ? `<span class="muted">⏳ ${pending}</span>` : ''}
+          ${done ? `<b class="${profit >= 0 ? 'pos' : 'neg'}">${euros(profit)}</b>` : ''}
+        </div>
+      </summary>
+      ${done ? `<div class="hist-bar"><i class="w" style="flex:${won}"></i><i class="l" style="flex:${lost}"></i></div>` : ''}
       ${list.map(e => `<div class="rec-row ${e.result || 'pending'}">
         <span class="rec-ico">${e.result ? icon[e.result] : '⏳'}</span>
         <span class="rec-name">${esc(e.name)}</span>
         <span class="rec-bet">${e.k}+ ${REC_SHORT[e.stat] || e.stat} @ ${odd(e.o)}</span>
         <span class="rec-res">${e.result === 'void' ? 'annulé' : e.result ? `${e.value}` : 'en attente'}</span>
-      </div>`).join('')}</div>`;
+      </div>`).join('')}
+    </details>`;
   }).join('');
-  const verdict = r.settled < 30
-    ? 'Encore trop tôt pour juger : il faut au moins une centaine de conseils pour séparer la méthode de la chance.'
-    : r.hit >= r.expected - 0.03 ? 'La réussite colle aux probabilités annoncées : le modèle est bien calibré.'
-    : 'La réussite est en dessous des probabilités annoncées : le modèle est trop optimiste, prudence.';
-  return `<section class="record">
-    <div class="rec-top"><b>Bilan des conseils</b><small>depuis le ${shortDay(r.since)}</small></div>
-    ${r.settled ? `<div class="rec-kpis">
-      <div><small>Réussite</small><b>${pct(r.hit)}</b><span>attendu ${pct(r.expected)}</span></div>
-      <div><small>Résultat</small><b class="${r.profit >= 0 ? 'pos' : 'neg'}">${euros(r.profit)}</b><span>1 € par conseil</span></div>
-      <div><small>Rentabilité</small><b class="${r.roi >= 0 ? 'pos' : 'neg'}">${r.roi >= 0 ? '+' : ''}${Math.round(r.roi * 100)} %</b><span>${r.won} ✓ · ${r.lost} ✗${r.void ? ` · ${r.void} annulé${r.void > 1 ? 's' : ''}` : ''}</span></div>
-    </div>
-    ${r.mine ? `<p class="rec-mine">À tes cotes (${r.mine} conseil${r.mine > 1 ? 's' : ''}) : <b class="${r.myProfit >= 0 ? 'pos' : 'neg'}">${euros(r.myProfit)}</b>, rentabilité ${r.myRoi >= 0 ? '+' : ''}${Math.round(r.myRoi * 100)} %</p>` : ''}
-    <p class="rec-verdict">${verdict}</p>` : `<p class="rec-verdict">${r.pending} conseil${r.pending > 1 ? 's' : ''} en attente du résultat des matchs.</p>`}
-    <p class="rec-verdict">${auto}</p>
-    <details class="rec-detail"><summary>Voir le détail</summary>${rows}</details>
-    <p class="fine">Calculé aux cotes DraftKings du moment du conseil. Avec des cotes françaises plus basses, le résultat serait moins bon : entre tes cotes dans le vérificateur pour voir ton vrai résultat.</p>
-  </section>`;
+
+  el.innerHTML = top + `<h3 class="hist-title">Nuit par nuit</h3>` + nights
+    + `<p class="fine hist-note">Résultats calculés aux cotes DraftKings du moment du conseil, pour 1 € misé par conseil. Avec des cotes françaises plus basses, le résultat serait moins bon : entre tes cotes dans le vérificateur de l'onglet Conseils pour suivre ton vrai résultat.</p>`;
 }
 
 /* ------------------------------------------------------------------ affichage */
@@ -671,7 +733,7 @@ function renderTipsBody() {
     </div>`;
   const body = d.picks.length ? d.picks.map((p, i) => pickCard(p, i)).join('')
     : `<div class="empty small"><p>${d.games ? "Ce soir, aucun palier n'offre assez de valeur par rapport aux cotes. C'est aussi ça, parier en expert : ne pas jouer quand il n'y a rien à prendre." : "Pas de match à venir pour l'instant. Les conseils du soir sont publiés vers 19 h 30."}</p></div>`;
-  el.innerHTML = head + body + starsSection(d.stars || []) + recordSection() + tipsFooter();
+  el.innerHTML = head + recordMini() + body + starsSection(d.stars || []) + tipsFooter();
 }
 
 // Repères pour les paris habituels sur les stars : pas forcément de la value, mais la cote juste.
