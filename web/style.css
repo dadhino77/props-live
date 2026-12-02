@@ -422,3 +422,30 @@ a.btn { text-decoration: none; }
 .hist-bar .w { background: var(--won); }
 .hist-bar .l { background: var(--lost); }
 .hist-note { text-align: left; margin: 10px 4px 20px; }
+
+/* ------------------------------------------------ simulation 10 € par conseil */
+.sim { background: var(--s1); border: 1px solid var(--line); border-radius: 18px; padding: 14px; margin: 4px 0 14px; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
+.dot.dk { background: #E8650F; }
+.dot.fr { background: #5B8DEF; }
+.sim-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin: 2px 2px 4px; }
+.sim-chart { position: relative; }
+.sim-svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
+.sim-svg .g { stroke: var(--line); stroke-width: 1; }
+.sim-svg .g0 { stroke: var(--dim); stroke-width: 1.2; }
+.sim-svg .ty { fill: var(--dim); font-size: 10px; text-anchor: end; font-variant-numeric: tabular-nums; }
+.sim-svg .tx { fill: var(--dim); font-size: 10px; text-anchor: middle; }
+.sim-svg .s-dk, .sim-svg .s-fr { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.sim-svg .s-dk { stroke: #E8650F; }
+.sim-svg .s-fr { stroke: #5B8DEF; }
+.sim-svg .m-dk, .sim-svg .m-fr { stroke: var(--s1); stroke-width: 2; }
+.sim-svg .m-dk { fill: #E8650F; }
+.sim-svg .m-fr { fill: #5B8DEF; }
+.sim-svg .cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.sim-svg .hit { fill: transparent; cursor: pointer; }
+.sim-tip { position: absolute; top: 0; transform: translateX(-50%); min-width: 200px; background: var(--s2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 12px; color: var(--muted); box-shadow: 0 8px 20px rgba(0, 0, 0, .45); pointer-events: none; display: grid; gap: 2px; }
+.sim-tip b { color: var(--text); font-size: 12.5px; }
+.sim-note { text-align: left; margin: 8px 2px 0; }
+.sim-tip[hidden] { display: none; }
+.sim-svg, .sim-svg text, .sim-svg .hit { stroke: none; }
+.sim-svg { fill: none; }

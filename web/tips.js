@@ -682,8 +682,133 @@ function renderHistoryBody() {
     </details>`;
   }).join('');
 
-  el.innerHTML = top + `<h3 class="hist-title">Nuit par nuit</h3>` + nights
-    + `<p class="fine hist-note">Résultats calculés aux cotes DraftKings du moment du conseil, pour 1 € misé par conseil. Avec des cotes françaises plus basses, le résultat serait moins bon : entre tes cotes dans le vérificateur de l'onglet Conseils pour suivre ton vrai résultat.</p>`;
+  el.innerHTML = top + simSection() + `<h3 class="hist-title">Nuit par nuit</h3>` + nights
+    + `<p class="fine hist-note">Bilan ci-dessus calculé aux cotes DraftKings du moment du conseil, pour 1 € misé par conseil. Avec des cotes françaises plus basses, le résultat serait moins bon : entre tes cotes dans le vérificateur de l'onglet Conseils pour suivre ton vrai résultat.</p>`;
+  bindSimChart();
+}
+
+/* ------------------------------------------------------------------ simulation « 10 € par conseil » */
+const SIM_STAKE = 10;
+const SIM_DEFAULT_RATIO = 0.92; // hypothèse : cotes françaises 8 % sous DraftKings tant qu'on n'a pas mieux
+let simPoints = [];
+
+// Écart entre ton bookmaker et DraftKings, mesuré sur les cotes saisies dans le vérificateur (médiane)
+function frenchRatio() {
+  const mo = myOdds(), ratios = [], seen = new Set();
+  const add = (day, p) => {
+    const key = oddsKey(day, p.aid, p.stat || 'PTS', p.k);
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (mo[key] > 1 && p.o > 1) ratios.push(mo[key] / p.o);
+  };
+  for (const e of Object.values(tipsState.log || {})) add(e.day, e);
+  const d = tipsState.data || load(TIPS_KEY, null);
+  if (d?.day) for (const p of [...(d.picks || []), ...(d.stars || [])]) add(d.day, p);
+  if (ratios.length < 3) return { ratio: SIM_DEFAULT_RATIO, n: ratios.length, measured: false };
+  ratios.sort((a, b) => a - b);
+  return { ratio: Math.min(1.1, Math.max(0.7, ratios[Math.floor(ratios.length / 2)])), n: ratios.length, measured: true };
+}
+
+// Gain cumulé nuit après nuit, 10 € sur chaque conseil vérifié (un annulé est remboursé)
+function simSeries(ratio) {
+  const days = {};
+  for (const e of Object.values(tipsState.log || {})) if (e.result) (days[e.day] ||= []).push(e);
+  const pts = [{ label: 'Départ', dk: 0, fr: 0, count: 0, staked: 0 }];
+  let dk = 0, fr = 0, staked = 0;
+  for (const day of Object.keys(days).sort()) {
+    let gDk = 0, gFr = 0, count = 0;
+    for (const e of days[day]) {
+      if (e.result === 'void') continue;
+      count++;
+      gDk += e.result === 'won' ? SIM_STAKE * (e.o - 1) : -SIM_STAKE;
+      gFr += e.result === 'won' ? SIM_STAKE * (Math.max(1.01, e.o * ratio) - 1) : -SIM_STAKE;
+    }
+    dk += gDk; fr += gFr; staked += count * SIM_STAKE;
+    pts.push({ label: shortDay(day), dk, fr, gDk, gFr, count, staked });
+  }
+  return { pts, dk, fr, staked };
+}
+
+const niceStep = raw => {
+  const p = 10 ** Math.floor(Math.log10(raw));
+  const f = raw / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+};
+const eurosInt = v => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(Math.round(v))} €`;
+
+function simChart(pts) {
+  const W = 340, H = 190, L = 46, R = 14, T = 14, B = 26;
+  const vals = pts.flatMap(p => [p.dk, p.fr]);
+  let lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
+  if (hi - lo < 40) { const pad = (40 - (hi - lo)) / 2; hi += pad; lo -= pad; }
+  const step = niceStep((hi - lo) / 4);
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  const x = i => L + (pts.length === 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (pts.length - 1));
+  const y = v => T + ((hi - v) / (hi - lo)) * (H - T - B);
+  const ticks = [];
+  for (let v = lo; v <= hi + 1e-9; v += step) ticks.push(v);
+  const every = Math.max(1, Math.ceil(pts.length / 5));
+  const line = key => pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`).join('');
+  const last = pts.length - 1;
+  return `<svg class="sim-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gain cumulé nuit après nuit, 10 € par conseil">
+    ${ticks.map(v => `<line class="${Math.abs(v) < 1e-9 ? 'g0' : 'g'}" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="ty" x="${L - 6}" y="${y(v) + 4}">${eurosInt(v)}</text>`).join('')}
+    ${pts.map((p, i) => (i % every === 0 || i === last) ? `<text class="tx" x="${x(i)}" y="${H - 7}">${esc(p.label)}</text>` : '').join('')}
+    <line id="sim-cross" class="cross" x1="0" x2="0" y1="${T}" y2="${H - B}" style="display:none"/>
+    <path class="s-fr" d="${line('fr')}"/><path class="s-dk" d="${line('dk')}"/>
+    ${pts.map((p, i) => `<circle class="m-fr" cx="${x(i)}" cy="${y(p.fr)}" r="4"/><circle class="m-dk" cx="${x(i)}" cy="${y(p.dk)}" r="4"/>`).join('')}
+    ${pts.map((p, i) => `<rect class="hit" data-i="${i}" x="${x(i) - (W - L - R) / Math.max(1, last) / 2}" y="${T}" width="${(W - L - R) / Math.max(1, last)}" height="${H - T - B}"/>`).join('')}
+  </svg>`;
+}
+
+function simSection() {
+  const fr = frenchRatio();
+  const s = simSeries(fr.ratio);
+  simPoints = s.pts;
+  if (s.pts.length < 2) {
+    return `<section class="sim"><div class="rec-top"><b>Si tu misais 10 € par conseil</b></div>
+      <p class="rec-verdict">Le graphique apparaîtra après la première nuit vérifiée.</p></section>`;
+  }
+  const roi = v => (s.staked ? `${v >= 0 ? '+' : ''}${Math.round((v / s.staked) * 100)} %` : '–');
+  const frNote = fr.measured
+    ? `d'après tes ${fr.n} cotes saisies (${Math.round((fr.ratio - 1) * 100)} % vs DraftKings)`
+    : `hypothèse ${Math.round((fr.ratio - 1) * 100)} % vs DraftKings`;
+  const nights = s.pts.length - 1;
+  return `<section class="sim">
+    <div class="rec-top"><b>Si tu misais 10 € par conseil</b><small>${nights} nuit${nights > 1 ? 's' : ''} · ${s.staked / SIM_STAKE} conseils</small></div>
+    <div class="rec-kpis">
+      <div><small>Misé</small><b>${s.staked} €</b><span>10 € × ${s.staked / SIM_STAKE}</span></div>
+      <div><small><i class="dot dk"></i>DraftKings</small><b class="${s.dk >= 0 ? 'pos' : 'neg'}">${euros(s.dk)}</b><span>rentabilité ${roi(s.dk)}</span></div>
+      <div><small><i class="dot fr"></i>Bookmaker FR</small><b class="${s.fr >= 0 ? 'pos' : 'neg'}">${euros(s.fr)}</b><span>estimé · ${roi(s.fr)}</span></div>
+    </div>
+    <div class="sim-legend"><span><i class="dot dk"></i>Cotes DraftKings</span><span><i class="dot fr"></i>Cotes françaises estimées</span></div>
+    <div class="sim-chart">${simChart(s.pts)}<div class="sim-tip" id="sim-tip" hidden></div></div>
+    <p class="fine sim-note">Gain net cumulé, nuit après nuit, en misant 10 € sur chacun des conseils officiels (un pari annulé est remboursé). Cotes françaises : ${frNote}.${fr.measured ? '' : ' Saisis au moins 3 cotes de ton bookmaker dans le vérificateur pour remplacer cette hypothèse par ton vrai écart.'}</p>
+  </section>`;
+}
+
+// Survol / toucher : ligne verticale + détail de la nuit
+function bindSimChart() {
+  const svg = $('#history .sim-svg'), tip = $('#sim-tip'), cross = $('#sim-cross');
+  if (!svg || !tip) return;
+  const show = i => {
+    const p = simPoints[i];
+    if (!p) return;
+    const hit = svg.querySelector(`.hit[data-i="${i}"]`);
+    const cx = Number(hit.getAttribute('x')) + Number(hit.getAttribute('width')) / 2;
+    cross.setAttribute('x1', cx); cross.setAttribute('x2', cx); cross.style.display = '';
+    tip.innerHTML = i === 0 ? '<b>Départ</b><span>0 €</span>'
+      : `<b>Nuit du ${esc(p.label)}</b><span>${p.count} conseil${p.count > 1 ? 's' : ''} · ${p.staked} € misés au total</span>
+        <span><i class="dot dk"></i>DraftKings : ${euros(p.gDk)} la nuit · cumul ${euros(p.dk)}</span>
+        <span><i class="dot fr"></i>FR estimé : ${euros(p.gFr)} la nuit · cumul ${euros(p.fr)}</span>`;
+    tip.hidden = false;
+    const pct = (cx / 340) * 100;
+    tip.style.left = `${Math.min(Math.max(pct, 22), 78)}%`;
+  };
+  svg.querySelectorAll('.hit').forEach(h => {
+    h.addEventListener('pointerenter', () => show(Number(h.dataset.i)));
+    h.addEventListener('click', () => show(Number(h.dataset.i)));
+  });
+  svg.addEventListener('pointerleave', () => { tip.hidden = true; cross.style.display = 'none'; });
 }
 
 /* ------------------------------------------------------------------ affichage */
