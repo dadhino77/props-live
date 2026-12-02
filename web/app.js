@@ -494,6 +494,52 @@ function schedule() {
   timer = setTimeout(async () => { await refresh(); schedule(); }, ms);
 }
 
+/* ---------------------------------------------------------------- épuration automatique */
+// Un pari terminé disparaît de « Mes paris » 4 h avant le premier match de la soirée NBA suivante.
+// Une soirée NBA = une date à l'heure de New York (c'est ainsi que la NBA découpe ses journées) :
+// les paris d'un match fini restent visibles tant que la même soirée continue.
+const CLEAN_BEFORE = 4 * 3600e3;
+const nbaDay = t => new Date(t).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+let upcomingCache = { at: 0, starts: [] };
+
+async function upcomingStarts() {
+  if (Date.now() - upcomingCache.at < 30 * 60e3) return upcomingCache.starts;
+  const first = await getJSON(`${API}/scoreboard`);
+  const days = [first];
+  if (first.day?.date) {
+    for (const n of [1, 2]) {
+      days.push(await getJSON(`${API}/scoreboard?dates=${shiftDay(first.day.date, n).replace(/-/g, '')}`).catch(() => ({})));
+    }
+  }
+  const starts = days.flatMap(d => (d.events || []).filter(e => e.status?.type?.state === 'pre').map(e => Date.parse(e.date)))
+    .filter(Number.isFinite).sort((a, b) => a - b);
+  upcomingCache = { at: Date.now(), starts };
+  return starts;
+}
+
+async function autoClean() {
+  if (settings.autoClean === false || !bets.length) return;
+  const finished = bets.filter(b => {
+    const ev = evaluate(b);
+    return isDone(ev.status) && (ev.g?.state === 'post' || VOID_STATUS.includes(ev.g?.sname));
+  });
+  if (!finished.length) return;
+  let starts;
+  try { starts = await upcomingStarts(); } catch { return; } // hors ligne : on réessaiera
+  const now = Date.now();
+  const gone = new Set(finished.filter(b => {
+    const night = nbaDay(new Date(b.date).getTime());
+    const nextNight = starts.find(t => nbaDay(t) > night);
+    return nextNight && now >= nextNight - CLEAN_BEFORE;
+  }).map(b => b.id));
+  if (!gone.size) return;
+  bets = bets.filter(b => !gone.has(b.id));
+  persist();
+  if (state.view.name === 'board') renderBoardBody();
+  const n = gone.size, s = n > 1 ? 's' : '';
+  toast(`<b>Page épurée</b><span>${n} pari${s} terminé${s} retiré${s} avant les matchs de ce soir.</span>`);
+}
+
 /* ---------------------------------------------------------------- notifications & co */
 function toast(html, kind = '') {
   const box = $('#toasts');
@@ -1071,6 +1117,10 @@ function openSettings() {
       <div><b>Garder l'écran allumé</b><small>Tant que l'app est ouverte.</small></div>
       <span class="switch"><input type="checkbox" id="s-wake" ${settings.wake ? 'checked' : ''} ${ANDROID || 'wakeLock' in navigator ? '' : 'disabled'}><i></i></span>
     </label>
+    <label class="setting row">
+      <div><b>Épurer automatiquement</b><small>Les paris terminés disparaissent 4 h avant le premier match de la soirée suivante.</small></div>
+      <span class="switch"><input type="checkbox" id="s-clean" ${settings.autoClean !== false ? 'checked' : ''}><i></i></span>
+    </label>
     <div class="setting">
       <div><b>Synchro PC ↔ téléphone</b><small id="s-sync-status">${syncStatusText()}</small></div>
       ${sync.gistId ? `<div class="sync-row">
@@ -1102,6 +1152,7 @@ function openSettings() {
   }));
   $('#s-widget', sh)?.addEventListener('click', () => { try { ANDROID.pinWidget(); } catch { /* ignore */ } });
   $('#s-tipsn', sh)?.addEventListener('change', e => { settings.tipsNotif = e.target.checked; saveSettings(); });
+  $('#s-clean', sh)?.addEventListener('change', e => { settings.autoClean = e.target.checked; saveSettings(); if (e.target.checked) autoClean(); });
   $('#s-sync-go', sh)?.addEventListener('click', async e => {
     const token = $('#s-sync-token', sh).value.trim();
     if (!token) return;
@@ -1203,24 +1254,24 @@ app.addEventListener('click', async e => {
 
 document.addEventListener('visibilitychange', () => {
   applyWakeLock();
-  if (!document.hidden) { refresh().then(schedule); syncNow(); checkWebUpdate(); }
+  if (!document.hidden) { refresh().then(schedule).then(autoClean); syncNow(); checkWebUpdate(); }
   else schedule();
 });
 // Synchro PC ↔ téléphone : au démarrage puis toutes les 2 minutes tant que l'appli est ouverte
-setInterval(() => { if (!document.hidden) { syncNow(); checkWebUpdate(); } }, 120e3);
+setInterval(() => { if (!document.hidden) { syncNow(); checkWebUpdate(); autoClean(); } }, 120e3);
 window.addEventListener('online', () => refresh(true).then(schedule));
 
 /* ---------------------------------------------------------------- boot */
 history.replaceState({ v: { name: 'board' }, depth: 0 }, '');
 for (const b of bets) prevValues[b.id] = evaluate(b).value;
 render();
-refresh(true).then(schedule);
+refresh(true).then(schedule).then(autoClean);
 applyWakeLock();
 syncNow();
 checkWebUpdate();
 if (ANDROID) {
   // Retour au premier plan : données fraîches + bandeau widget à jour
-  window.__androidResume = () => { renderInstall(); refresh().then(schedule); syncNow(); };
+  window.__androidResume = () => { renderInstall(); refresh().then(schedule).then(autoClean); syncNow(); };
   // Nouvelle version de l'interface téléchargée par l'appli : on recharge si on n'est pas en pleine saisie
   window.__androidUpdated = () => {
     if (state.view.name === 'board' && !state.sheetOpen) { location.reload(); return; }
