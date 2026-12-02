@@ -175,11 +175,142 @@ function persist() {
     for (const id of Object.keys(cache[part])) if (!ids.has(id)) delete cache[part][id];
   }
   for (const k of Object.keys(cache.seen)) if (!ids.has(k.split(':')[0])) delete cache.seen[k];
+  trackBetChanges();
   localStorage.setItem(KEY.bets, JSON.stringify(bets));
   localStorage.setItem(KEY.cache, JSON.stringify(cache));
   syncAndroid();
 }
 const saveSettings = () => { localStorage.setItem(KEY.settings, JSON.stringify(settings)); syncAndroid(); };
+
+/* ---------------------------------------------------------------- synchro PC ↔ téléphone */
+// Les paris et les cotes saisies sont rangés dans un « gist » secret du compte GitHub de
+// l'utilisateur, avec sa propre clé d'accès (droit « gist » uniquement), gardée sur l'appareil.
+// Fusion : pour un même pari, la version la plus récente gagne ; un pari supprimé le reste partout.
+const SYNC_KEY = 'pl.sync.v1';
+const GIST_FILE = 'props-live-sync.json';
+const GIST_DESC = 'Props Live : synchronisation de mes paris (ne pas supprimer)';
+let sync = Object.assign({ token: null, gistId: null, login: null, at: 0, error: null, deleted: {} }, load(SYNC_KEY, {}));
+let syncSnap = null; // empreinte de chaque pari au dernier enregistrement
+let syncBusy = false, syncPushTimer = null;
+const saveSync = () => { try { localStorage.setItem(SYNC_KEY, JSON.stringify(sync)); } catch { /* plein */ } };
+const betPrint = b => JSON.stringify([b.gameId, b.athleteId, b.stat, b.side, b.line]);
+const betStamp = b => b.updatedAt || b.created || 0;
+
+// Appelé à chaque enregistrement : date les paris créés ou modifiés, note les suppressions.
+function trackBetChanges() {
+  const now = Date.now(), next = {};
+  let changed = false;
+  for (const b of bets) {
+    next[b.id] = betPrint(b);
+    if (!b.updatedAt) b.updatedAt = b.created || now;
+    if (syncSnap && syncSnap[b.id] !== next[b.id]) { b.updatedAt = now; changed = true; }
+  }
+  if (syncSnap) for (const id of Object.keys(syncSnap)) if (!next[id]) { sync.deleted[id] = now; changed = true; }
+  syncSnap = next;
+  if (changed && sync.gistId) {
+    saveSync();
+    clearTimeout(syncPushTimer);
+    syncPushTimer = setTimeout(() => syncNow(), 1500);
+  }
+}
+
+async function gh(path, opts = {}) {
+  const r = await fetch(`https://api.github.com${path}`, {
+    ...opts,
+    headers: { Authorization: `Bearer ${sync.token}`, Accept: 'application/vnd.github+json', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
+  });
+  if (r.status === 401) throw new Error('clé refusée par GitHub (expirée ou supprimée ?)');
+  if (r.status === 404) throw new Error('fichier de synchro introuvable');
+  if (!r.ok) throw new Error(`GitHub ${r.status}`);
+  return r.status === 204 ? null : r.json();
+}
+
+function syncPayload() {
+  return {
+    v: 1, updated: Date.now(),
+    bets: bets.map(({ n, ...b }) => b),
+    deleted: sync.deleted,
+    myOdds: load('pl.myodds.v1', {}),
+  };
+}
+
+// Fusionne la version distante dans celle de l'appareil ; renvoie true si les paris ont changé ici.
+function mergeRemote(remote) {
+  for (const [id, t] of Object.entries(remote.deleted || {})) if (!(sync.deleted[id] >= t)) sync.deleted[id] = t;
+  const old = Date.now() - 60 * 864e5; // on oublie les suppressions de plus de 60 jours
+  for (const [id, t] of Object.entries(sync.deleted)) if (t < old) delete sync.deleted[id];
+  const byId = new Map(bets.map(b => [b.id, b]));
+  for (const rb of remote.bets || []) {
+    const lb = byId.get(rb.id);
+    if (!lb || betStamp(rb) > betStamp(lb)) byId.set(rb.id, { ...rb, n: lb?.n || {} });
+  }
+  const merged = [...byId.values()].filter(b => !(sync.deleted[b.id] >= betStamp(b)));
+  const print = list => list.map(b => b.id + betPrint(b) + betStamp(b)).sort().join('|');
+  const odds = { ...(remote.myOdds || {}), ...load('pl.myodds.v1', {}) };
+  try { localStorage.setItem('pl.myodds.v1', JSON.stringify(odds)); } catch { /* plein */ }
+  if (print(merged) === print(bets)) return false;
+  bets = merged;
+  syncSnap = Object.fromEntries(bets.map(b => [b.id, betPrint(b)]));
+  persist();
+  return true;
+}
+
+// Récupère la version distante, fusionne, puis renvoie la version fusionnée si elle diffère.
+async function syncNow() {
+  if (!sync.token || !sync.gistId || syncBusy) return;
+  syncBusy = true;
+  try {
+    const g = await gh(`/gists/${sync.gistId}`);
+    const f = g.files?.[GIST_FILE];
+    let remote = { bets: [], deleted: {}, myOdds: {} };
+    if (f) {
+      const txt = f.truncated ? await (await fetch(f.raw_url)).text() : f.content;
+      try { remote = JSON.parse(txt); } catch { /* fichier abîmé : on le réécrit */ }
+    }
+    const changedHere = mergeRemote(remote);
+    const mine = syncPayload();
+    const same = JSON.stringify([remote.bets, remote.deleted, remote.myOdds]) === JSON.stringify([mine.bets, mine.deleted, mine.myOdds]);
+    if (!same) await gh(`/gists/${sync.gistId}`, { method: 'PATCH', body: JSON.stringify({ files: { [GIST_FILE]: { content: JSON.stringify(mine) } } }) });
+    sync.at = Date.now();
+    sync.error = null;
+    if (changedHere) {
+      if (state.view.name === 'board') renderBoardBody();
+      refresh(true).then(schedule);
+    }
+  } catch (e) {
+    sync.error = e.message;
+  } finally {
+    syncBusy = false;
+    saveSync();
+    const st = $('#s-sync-status');
+    if (st) st.innerHTML = syncStatusText();
+  }
+}
+
+// Première connexion : vérifie la clé, retrouve (ou crée) le fichier secret, puis synchronise.
+async function connectSync(token) {
+  sync.token = token.trim();
+  const user = await gh('/user');
+  let gist = null;
+  for (let page = 1; page <= 5 && !gist; page++) {
+    const list = await gh(`/gists?per_page=100&page=${page}`);
+    gist = list.find(x => x.files?.[GIST_FILE]);
+    if (list.length < 100) break;
+  }
+  if (!gist) {
+    gist = await gh('/gists', { method: 'POST', body: JSON.stringify({ description: GIST_DESC, public: false, files: { [GIST_FILE]: { content: JSON.stringify(syncPayload()) } } }) });
+  }
+  Object.assign(sync, { login: user.login, gistId: gist.id, error: null });
+  saveSync();
+  await syncNow();
+}
+
+function syncStatusText() {
+  if (!sync.gistId) return 'Tes paris restent sur cet appareil. Connecte ton compte GitHub pour les retrouver sur le PC et le téléphone.';
+  if (sync.error) return `<span class="neg">Synchro en échec : ${esc(sync.error)}</span>`;
+  const when = sync.at ? new Date(sync.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '…';
+  return `Connecté au compte <b>${esc(sync.login || 'GitHub')}</b> · dernière synchro ${when}`;
+}
 
 // Anti-doublon des alertes : sur Android il est partagé avec le service en arrière-plan.
 const claim = key => {
@@ -875,6 +1006,17 @@ function openSettings() {
       <div><b>Garder l'écran allumé</b><small>Tant que l'app est ouverte.</small></div>
       <span class="switch"><input type="checkbox" id="s-wake" ${settings.wake ? 'checked' : ''} ${ANDROID || 'wakeLock' in navigator ? '' : 'disabled'}><i></i></span>
     </label>
+    <div class="setting">
+      <div><b>Synchro PC ↔ téléphone</b><small id="s-sync-status">${syncStatusText()}</small></div>
+      ${sync.gistId ? `<div class="sync-row">
+        <button type="button" class="btn small ghost" id="s-sync-now">Synchroniser maintenant</button>
+        <button type="button" class="btn small ghost danger" id="s-sync-off">Déconnecter</button>
+      </div>` : `<a class="sync-link" href="https://github.com/settings/tokens/new?scopes=gist&description=Props%20Live%20synchro" target="_blank" rel="noopener">1. Créer ma clé sur GitHub (droit « gist » seulement) ↗</a>
+      <div class="sync-row">
+        <input type="password" id="s-sync-token" placeholder="2. Colle la clé ici (ghp_…)" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn small primary" id="s-sync-go">Connecter</button>
+      </div>`}
+    </div>
     ${nativeAtLeast('1.4') ? `<label class="setting row">
       <div><b>Conseils du soir à 22 h</b><small>Une notification avec les meilleurs paliers de la soirée.</small></div>
       <span class="switch"><input type="checkbox" id="s-tipsn" ${settings.tipsNotif !== false ? 'checked' : ''}><i></i></span>
@@ -882,7 +1024,7 @@ function openSettings() {
     ${canWidget ? `<button class="btn ghost block" id="s-widget">Ajouter le widget à l'écran d'accueil</button>` : ''}
     <button class="btn ghost block" id="s-clear" ${done ? '' : 'disabled'}>Retirer les paris terminés${done ? ` (${done})` : ''}</button>
     <button class="btn danger ghost block" id="s-all" ${bets.length ? '' : 'disabled'}>Tout effacer</button>
-    <p class="fine">Données : ESPN. Le direct peut avoir quelques secondes de décalage avec la TV. Tes paris restent sur ce téléphone.</p>
+    <p class="fine">Données : ESPN. Le direct peut avoir quelques secondes de décalage avec la TV. Tes paris restent sur tes appareils (et dans un fichier secret de ton compte GitHub si la synchro est activée).</p>
     ${ANDROID && typeof ANDROID.appVersion === 'function' ? `<p class="fine">Appli ${esc(ANDROID.appVersion())} · interface ${esc(ANDROID.webVersion() || "d'origine")}</p>` : ''}
   `);
   const sh = $('#sheet');
@@ -893,6 +1035,31 @@ function openSettings() {
   }));
   $('#s-widget', sh)?.addEventListener('click', () => { try { ANDROID.pinWidget(); } catch { /* ignore */ } });
   $('#s-tipsn', sh)?.addEventListener('change', e => { settings.tipsNotif = e.target.checked; saveSettings(); });
+  $('#s-sync-go', sh)?.addEventListener('click', async e => {
+    const token = $('#s-sync-token', sh).value.trim();
+    if (!token) return;
+    e.target.disabled = true;
+    e.target.textContent = 'Connexion…';
+    try {
+      await connectSync(token);
+      toast(`<b>Synchro activée ✓</b><span>${bets.length} pari${bets.length > 1 ? 's' : ''} sur cet appareil, à jour avec ton compte GitHub.</span>`, 'won');
+      openSettings();
+      if (state.view.name === 'board') renderBoardBody();
+    } catch (err) {
+      sync.token = null;
+      saveSync();
+      $('#s-sync-status', sh).innerHTML = `<span class="neg">Connexion impossible : ${esc(err.message)}</span>`;
+      e.target.disabled = false;
+      e.target.textContent = 'Connecter';
+    }
+  });
+  $('#s-sync-now', sh)?.addEventListener('click', async () => { await syncNow(); });
+  $('#s-sync-off', sh)?.addEventListener('click', () => {
+    if (!confirm('Déconnecter la synchro sur cet appareil ? Tes paris restent ici et sur ton compte GitHub.')) return;
+    Object.assign(sync, { token: null, gistId: null, login: null, at: 0, error: null });
+    saveSync();
+    openSettings();
+  });
   $('#s-notif', sh).addEventListener('change', async e => {
     if (ANDROID) {
       if (!e.target.checked) { settings.notif = false; saveSettings(); return; }
@@ -963,9 +1130,11 @@ app.addEventListener('click', async e => {
 
 document.addEventListener('visibilitychange', () => {
   applyWakeLock();
-  if (!document.hidden) refresh().then(schedule);
+  if (!document.hidden) { refresh().then(schedule); syncNow(); }
   else schedule();
 });
+// Synchro PC ↔ téléphone : au démarrage puis toutes les 2 minutes tant que l'appli est ouverte
+setInterval(() => { if (!document.hidden) syncNow(); }, 120e3);
 window.addEventListener('online', () => refresh(true).then(schedule));
 
 /* ---------------------------------------------------------------- boot */
@@ -974,9 +1143,10 @@ for (const b of bets) prevValues[b.id] = evaluate(b).value;
 render();
 refresh(true).then(schedule);
 applyWakeLock();
+syncNow();
 if (ANDROID) {
   // Retour au premier plan : données fraîches + bandeau widget à jour
-  window.__androidResume = () => { renderInstall(); refresh().then(schedule); };
+  window.__androidResume = () => { renderInstall(); refresh().then(schedule); syncNow(); };
   // Nouvelle version de l'interface téléchargée par l'appli : on recharge si on n'est pas en pleine saisie
   window.__androidUpdated = () => {
     if (state.view.name === 'board' && !state.sheetOpen) { location.reload(); return; }
