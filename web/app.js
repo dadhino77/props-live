@@ -637,6 +637,11 @@ function renderInstall() {
     slot.innerHTML = show ? `<div class="install"><span>Ajoute le widget sur ton écran d'accueil</span><span class="install-actions"><button class="btn small ghost" data-act="widget-off">Plus tard</button><button class="btn small primary" data-act="widget">Ajouter</button></span></div>` : '';
     return;
   }
+  // Site ouvert sur un téléphone Android (hors appli) : proposer l'appli, avec widget et alertes écran éteint
+  if (/Android/i.test(navigator.userAgent) && !settings.apkHintOff) {
+    slot.innerHTML = `<div class="install"><span>Installe l'appli Android : widget et alertes même écran éteint</span><span class="install-actions"><button class="btn small ghost" data-act="apk-off">Plus tard</button><a class="btn small primary" href="${APK_URL}">Télécharger</a></span></div>`;
+    return;
+  }
   slot.innerHTML = installEvt ? `<div class="install"><span>Installe l'app sur ton écran d'accueil</span><button class="btn small" data-act="install">Installer</button></div>` : '';
 }
 
@@ -1067,6 +1072,8 @@ function openSettings() {
       <span class="switch"><input type="checkbox" id="s-tipsn" ${settings.tipsNotif !== false ? 'checked' : ''}><i></i></span>
     </label>` : ''}
     ${canWidget ? `<button class="btn ghost block" id="s-widget">Ajouter le widget à l'écran d'accueil</button>` : ''}
+    <a class="btn ghost block" href="${APK_URL}">📲 ${ANDROID ? "Retélécharger l'appli Android (dernière version)" : "Télécharger l'appli Android (APK)"}</a>
+    <p class="fine apk-note">À ouvrir sur le téléphone, puis installer par-dessus : tes paris sont conservés.</p>
     <button class="btn ghost block" id="s-clear" ${done ? '' : 'disabled'}>Retirer les paris terminés${done ? ` (${done})` : ''}</button>
     <button class="btn danger ghost block" id="s-all" ${bets.length ? '' : 'disabled'}>Tout effacer</button>
     <p class="fine">Données : ESPN. Le direct peut avoir quelques secondes de décalage avec la TV. Tes paris restent sur tes appareils (et dans un fichier secret de ton compte GitHub si la synchro est activée).</p>
@@ -1154,6 +1161,7 @@ app.addEventListener('click', async e => {
   else if (act === 'install' && installEvt) { installEvt.prompt(); installEvt = null; renderInstall(); }
   else if (act === 'widget') { try { ANDROID.pinWidget(); } catch { /* ignore */ } }
   else if (act === 'widget-off') { settings.widgetHintOff = true; saveSettings(); renderInstall(); }
+  else if (act === 'apk-off') { settings.apkHintOff = true; saveSettings(); renderInstall(); }
   else if (act === 'appv-ok' || act === 'widget-readd') {
     try { localStorage.setItem('pl.lastAppVersion', ANDROID.appVersion()); } catch { /* ignore */ }
     if (act === 'widget-readd') { try { ANDROID.pinWidget(); } catch { /* ignore */ } }
