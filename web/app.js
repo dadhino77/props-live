@@ -550,8 +550,24 @@ function renderBoard() {
   updateSync();
 }
 
+// Version de ce code, inscrite par GitHub Actions au moment de la publication (identique à version.json)
+const BUILD = '__BUILD__';
+// Site web : si une version plus récente est en ligne (page restée ouverte, mémoire du navigateur),
+// on recharge. Sur Android, c'est l'appli qui télécharge les nouvelles versions.
+async function checkWebUpdate() {
+  if (ANDROID || BUILD.startsWith('__')) return;
+  try {
+    const r = await fetch(`version.json?t=${Date.now()}`, { cache: 'no-store' });
+    const { version } = await r.json();
+    if (!version || version === BUILD || sessionStorage.getItem('pl.reloadFor') === version) return;
+    sessionStorage.setItem('pl.reloadFor', version); // une seule tentative par version
+    if (state.view.name !== 'games' && state.view.name !== 'players' && !state.sheetOpen) location.reload();
+    else toast(`<b>Nouvelle version disponible</b><span>Elle s'appliquera au prochain chargement.</span><button class="btn small primary" style="margin-top:8px" onclick="location.reload()">Recharger</button>`, 'won');
+  } catch { /* hors ligne */ }
+}
+
 // Nouvel APK publié sur GitHub ? (l'interface, elle, se met à jour toute seule)
-const APK_URL = 'https://github.com/dadhino77/props-live/releases/latest/download/props-live.apk';
+const APK_URL ='https://github.com/dadhino77/props-live/releases/latest/download/props-live.apk';
 let apkUpdate = null;
 async function checkApkUpdate() {
   if (!ANDROID || typeof ANDROID.appVersion !== 'function') return;
@@ -1130,11 +1146,11 @@ app.addEventListener('click', async e => {
 
 document.addEventListener('visibilitychange', () => {
   applyWakeLock();
-  if (!document.hidden) { refresh().then(schedule); syncNow(); }
+  if (!document.hidden) { refresh().then(schedule); syncNow(); checkWebUpdate(); }
   else schedule();
 });
 // Synchro PC ↔ téléphone : au démarrage puis toutes les 2 minutes tant que l'appli est ouverte
-setInterval(() => { if (!document.hidden) syncNow(); }, 120e3);
+setInterval(() => { if (!document.hidden) { syncNow(); checkWebUpdate(); } }, 120e3);
 window.addEventListener('online', () => refresh(true).then(schedule));
 
 /* ---------------------------------------------------------------- boot */
@@ -1144,6 +1160,7 @@ render();
 refresh(true).then(schedule);
 applyWakeLock();
 syncNow();
+checkWebUpdate();
 if (ANDROID) {
   // Retour au premier plan : données fraîches + bandeau widget à jour
   window.__androidResume = () => { renderInstall(); refresh().then(schedule); syncNow(); };

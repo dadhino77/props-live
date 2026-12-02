@@ -1,10 +1,11 @@
 /* Service worker : met l'appli en cache pour qu'elle s'ouvre instantanément.
    Les données de match (ESPN) ne passent jamais par le cache. */
-const VERSION = 'props-live-v4';
+const VERSION = 'props-live-v5';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'tips.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/badge-96.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' : on prend les fichiers sur le serveur, jamais dans la mémoire du navigateur
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -15,12 +16,14 @@ self.addEventListener('activate', e => {
   );
 });
 
-// Fichiers de l'appli : réseau d'abord (pour avoir les mises à jour), cache si hors ligne.
+// Fichiers de l'appli : toujours revérifiés auprès du serveur (pour avoir les mises à jour tout de suite),
+// copie locale seulement si on est hors ligne.
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
+  const fresh = e.request.mode === 'navigate' ? fetch(e.request.url, { cache: 'no-cache' }) : fetch(new Request(e.request, { cache: 'no-cache' }));
   e.respondWith(
-    fetch(e.request)
+    fresh
       .then(res => {
         if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(e.request, copy)); }
         return res;

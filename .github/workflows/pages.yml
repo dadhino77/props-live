@@ -44,7 +44,8 @@ jobs:
         run: |
           V=$(cat web/index.html web/app.js web/tips.js web/style.css web/manifest.webmanifest | sha256sum | cut -c1-16)
           echo "{\"version\":\"$V\"}" > web/version.json
-          cat web/version.json
+          sed -i "s/const BUILD = '__BUILD__';/const BUILD = '$V';/" web/app.js
+          cat web/version.json; grep -c "const BUILD = '$V'" web/app.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
