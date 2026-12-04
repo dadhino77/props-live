@@ -462,3 +462,8 @@ a.btn { text-decoration: none; }
 .sf-chip small { color: var(--dim); font-size: 11px; font-weight: 600; }
 .bet.pulse { animation: pulse-card 1.8s ease; }
 @keyframes pulse-card { 0%, 40% { box-shadow: inset 0 0 0 2px var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); } 100% { box-shadow: inset 0 0 0 2px transparent; background: transparent; } }
+
+/* ------------------------------------------------ historique : ligne de stats */
+.rec-box { grid-column: 2 / -1; margin-top: -5px; font-size: 11.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rec-box b { color: var(--muted); font-weight: 800; }
+.rec-res { white-space: nowrap; }

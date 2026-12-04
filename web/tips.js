@@ -417,22 +417,34 @@ function recordPicks(log, data) {
   return added;
 }
 
-// Vérifie les conseils dont le match devrait être fini, sur la feuille de match ESPN.
+// Vérifie les conseils sur la feuille de match ESPN, avec la stat du conseil (points, rebonds,
+// passes, paniers à 3 ou pts+reb+pd). Les résultats sont revérifiés pendant 48 h, car ESPN corrige
+// parfois une stat après le match ; la ligne complète du joueur est gardée pour l'affichage.
+const RECHECK = 48 * 3600e3;
 async function settleLog(log) {
-  const pending = Object.values(log).filter(e => !e.result && Date.now() - new Date(e.date).getTime() > 2.5 * 3600e3);
-  let settled = 0;
-  await pool([...new Set(pending.map(e => e.gameId))], 4, async id => {
+  const now = Date.now();
+  const due = Object.values(log).filter(e => e.result
+    ? e.result !== 'void' && (!e.box || now - (e.settledAt || 0) < RECHECK)
+    : now - new Date(e.date).getTime() > 2.5 * 3600e3);
+  let changed = 0;
+  await pool([...new Set(due.map(e => e.gameId))], 4, async id => {
     const { game, players } = parseSummary(await getJSON(`${API}/summary?event=${id}`));
     const voidGame = VOID_STATUS.includes(game.sname);
     if (game.state !== 'post' && !voidGame) return;
-    for (const e of pending.filter(x => x.gameId === id)) {
+    for (const e of due.filter(x => x.gameId === id)) {
       const pl = players[e.aid];
-      if (voidGame || !pl || pl.dnp || !pl.s) e.result = 'void';
-      else { e.value = STAT[e.stat].f(pl.s); e.result = e.value >= e.k ? 'won' : 'lost'; }
-      settled++;
+      if (voidGame || !pl || pl.dnp || !pl.s) {
+        if (!e.result) { e.result = 'void'; e.settledAt = now; changed++; }
+        continue;
+      }
+      const value = STAT[e.stat].f(pl.s);
+      const result = value >= e.k ? 'won' : 'lost';
+      const box = { PTS: pl.s.PTS, REB: pl.s.REB, AST: pl.s.AST, '3PM': pl.s.tpm };
+      if (e.value !== value || e.result !== result || JSON.stringify(e.box) !== JSON.stringify(box)) changed++;
+      Object.assign(e, { value, result, box, settledAt: e.settledAt || now });
     }
   });
-  return settled;
+  return changed;
 }
 
 // Clé des cotes saisies par l'utilisateur (vérificateur de cote) : soir + joueur + palier
@@ -623,6 +635,15 @@ function renderHistory() {
     .then(n => { if (n && state.view.name === 'history') renderHistoryBody(); });
 }
 
+// Ligne de stats du joueur sous son nom, la ou les stats comptées pour le conseil en gras
+function boxLine(e) {
+  if (!e.box || !e.result || e.result === 'void') return '';
+  const counted = { PTS: ['PTS'], REB: ['REB'], AST: ['AST'], '3PM': ['3PM'], PRA: ['PTS', 'REB', 'AST'] }[e.stat] || [e.stat];
+  const parts = [['PTS', 'pts'], ['REB', 'reb'], ['AST', 'pd'], ['3PM', 'tirs à 3']]
+    .map(([k, u]) => (counted.includes(k) ? `<b>${e.box[k]} ${u}</b>` : `${e.box[k]} ${u}`));
+  return `<small class="rec-box">${parts.join(' · ')}</small>`;
+}
+
 function renderHistoryBody() {
   const el = $('#history');
   if (!el) return;
@@ -677,7 +698,7 @@ function renderHistoryBody() {
         <span class="rec-ico">${e.result ? icon[e.result] : '⏳'}</span>
         <span class="rec-name">${esc(e.name)}</span>
         <span class="rec-bet">${e.k}+ ${REC_SHORT[e.stat] || e.stat} @ ${odd(e.o)}</span>
-        <span class="rec-res">${e.result === 'void' ? 'annulé' : e.result ? `${e.value}` : 'en attente'}</span>
+        <span class="rec-res">${e.result === 'void' ? 'annulé' : e.result ? `${e.value} ${REC_SHORT[e.stat] || ''}` : 'en attente'}</span>${boxLine(e)}
       </div>`).join('')}
     </details>`;
   }).join('');
