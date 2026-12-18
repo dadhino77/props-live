@@ -121,6 +121,7 @@ const ICON = {
   target: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="0.8"/></svg>',
   list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>',
   history: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3 4v4.5h4.5M12 7.5V12l3 2"/></svg>',
+  chev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
 };
 
 // Onglets sous l'en-tête : mes paris suivis / conseils du soir / historique des conseils (tips.js)
@@ -471,9 +472,11 @@ function detectChanges() {
   for (const b of bets) {
     const ev = evaluate(b);
     const prev = prevValues[b.id];
-    if (prev != null && ev.value > prev) {
+    // Pari déjà joué (ligne dépassée avant ce panier) : plus d'alerte, on se concentre sur les autres.
+    // Le panier qui fait passer la ligne a déjà son alerte « Pari validé », d'où le seul statut « live » ici.
+    if (prev != null && ev.value > prev && !(prev > b.line)) {
       flashes[b.id] = { d: ev.value - prev, until: now + 6000 };
-      if (ev.g?.state === 'in') scored.push({ b, ev, d: ev.value - prev });
+      if (ev.g?.state === 'in' && ev.status === 'live') scored.push({ b, ev, d: ev.value - prev });
     }
     prevValues[b.id] = ev.value;
 
@@ -532,7 +535,7 @@ function announceScores(scored) {
 function betCardVisible(id) {
   if (state.view.name !== 'board' || document.hidden) return false;
   const el = document.querySelector(`.bet[data-id="${CSS.escape(id)}"]`);
-  if (!el) return false;
+  if (!el || el.closest('.game.folded')) return false;
   const r = el.getBoundingClientRect(), top = ($('.tabs')?.getBoundingClientRect().bottom || 110);
   return r.top >= top && r.bottom <= window.innerHeight;
 }
@@ -542,6 +545,8 @@ function goToBet(id) {
   const show = () => {
     const el = document.querySelector(`.bet[data-id="${CSS.escape(id)}"]`);
     if (!el) return;
+    const sec = el.closest('.game.folded');
+    if (sec) { setFold(sec.dataset.game, false); setTimeout(show, 320); return; } // on ouvre le tiroir d'abord
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     el.classList.remove('pulse');
     void el.offsetWidth; // relance l'animation
@@ -787,6 +792,44 @@ function renderInstall() {
   slot.innerHTML = installEvt ? `<div class="install"><span>Installe l'app sur ton écran d'accueil</span><button class="btn small" data-act="install">Installer</button></div>` : '';
 }
 
+// Matchs repliés en « tiroir » dans Mes paris (toucher l'en-tête du match), gardés d'une ouverture à l'autre.
+const FOLD_KEY = 'pl.fold.v1';
+let folds = load(FOLD_KEY, {});
+const saveFolds = () => { try { localStorage.setItem(FOLD_KEY, JSON.stringify(folds)); } catch { /* plein */ } };
+const PEEK_UNIT = { PTS: 'pts', REB: 'reb', AST: 'pd', '3PM': '3pts', PRA: 'P+R+P', PR: 'P+R', PA: 'P+Pd', RA: 'R+Pd', STL: 'int', BLK: 'ctr' };
+const shortName = n => n.split(' ').slice(1).join(' ') || n;
+
+// Aperçu d'une ligne par pari quand le match est replié : « Brown 12/19,5 pts »
+function foldPeek(list, evals) {
+  return list.map(b => {
+    const ev = evals.get(b.id), u = PEEK_UNIT[b.stat] || STAT[b.stat].unit;
+    const txt = ev.status === 'pre' && !ev.p?.s
+      ? `${b.side === 'over' ? '+' : '−'}${fmt(b.line)} ${u}`
+      : `${ev.value}/${fmt(b.line)} ${u}${b.side === 'under' ? ' (moins)' : ''}`;
+    return `<span class="peek ${ev.status}">${esc(shortName(b.name))} <b>${txt}</b></span>`;
+  }).join('');
+}
+
+function setFold(id, folded) {
+  if (folded) folds[id] = 1; else delete folds[id];
+  saveFolds();
+  const sec = document.querySelector(`.game[data-game="${CSS.escape(id)}"]`);
+  if (sec) {
+    sec.classList.toggle('folded', folded);
+    sec.querySelector('[data-act="fold"]')?.setAttribute('aria-expanded', String(!folded));
+  }
+  updateFoldAll();
+}
+function updateFoldAll() {
+  const btn = $('#fold-all');
+  if (!btn) return;
+  const secs = [...document.querySelectorAll('.game[data-game]')];
+  const allFolded = secs.length && secs.every(s => s.classList.contains('folded'));
+  btn.dataset.fold = allFolded ? '0' : '1';
+  btn.innerHTML = `${ICON.chev}${allFolded ? 'Tout déplier' : 'Tout replier'}`;
+  btn.classList.toggle('up', !allFolded);
+}
+
 function renderBoardBody() {
   const el = $('#board');
   if (!el) return;
@@ -813,6 +856,8 @@ function renderBoardBody() {
     return rx === 2 ? dy - dx : dx - dy;
   });
 
+  for (const id of Object.keys(folds)) if (!groups[id]) { delete folds[id]; saveFolds(); }
+
   const count = { live: 0, pre: 0, won: 0, lost: 0 };
   for (const ev of evals.values()) if (ev.status in count) count[ev.status]++;
   const chips = [
@@ -822,17 +867,23 @@ function renderBoardBody() {
     count.lost && `<span class="sum lost"><i></i>${count.lost} perdu${count.lost > 1 ? 's' : ''}</span>`,
   ].filter(Boolean).join('');
 
-  el.innerHTML = `<div class="summary">${chips}</div>` + ids.map(id => {
+  const foldAll = ids.length > 1 ? `<button class="fold-all" id="fold-all" data-act="fold-all"></button>` : '';
+  el.innerHTML = `<div class="summary">${chips}${foldAll}</div>` + ids.map(id => {
     // Paris encore ouverts d'abord, puis validés, remboursés/annulés, perdus
     const order = { live: 0, pre: 0, won: 1, push: 2, void: 2, lost: 3 };
     const list = groups[id].slice().sort((a, b) =>
       order[evals.get(a.id).status] - order[evals.get(b.id).status] || a.name.localeCompare(b.name) || a.created - b.created);
     const g = cache.games[id];
-    return `<section class="game ${g?.state === 'in' ? 'is-live' : ''}">
-      ${g ? gameHead(g) : `<div class="game-head"><span class="muted">${esc(list[0].matchup)}</span></div>`}
-      <div class="bets">${list.map(b => betCard(b, evals.get(b.id))).join('')}</div>
+    const folded = !!folds[id];
+    return `<section class="game ${g?.state === 'in' ? 'is-live' : ''} ${folded ? 'folded' : ''}" data-game="${esc(id)}">
+      <div class="game-toggle" data-act="fold" data-id="${esc(id)}" role="button" aria-expanded="${!folded}">
+        ${g ? gameHead(g) : `<div class="game-head"><span class="muted">${esc(list[0].matchup)}</span><span class="gh-chev">${ICON.chev}</span></div>`}
+        <div class="fold-peek">${foldPeek(list, evals)}</div>
+      </div>
+      <div class="bets-wrap"><div class="bets">${list.map(b => betCard(b, evals.get(b.id))).join('')}</div></div>
     </section>`;
   }).join('');
+  updateFoldAll();
 }
 
 function statusHTML(g) {
@@ -855,7 +906,7 @@ function gameHead(g) {
   const blowout = g.state === 'in' && g.period >= 3 && margin >= 20 ? `<span class="tag warn">Écart ${margin}</span>` : '';
   return `<div class="game-head">
     <div class="gh-team ${leadA ? 'lead' : ''}"><img src="${logo(a.logo)}" alt="" loading="lazy"><span class="abbr">${esc(a.abbr)}</span>${score ? `<b class="score">${a.score}</b>` : ''}</div>
-    <div class="gh-mid">${statusHTML(g)}${blowout}</div>
+    <div class="gh-mid">${statusHTML(g)}${blowout}<span class="gh-chev">${ICON.chev}</span></div>
     <div class="gh-team right ${leadH ? 'lead' : ''}">${score ? `<b class="score">${h.score}</b>` : ''}<span class="abbr">${esc(h.abbr)}</span><img src="${logo(h.logo)}" alt="" loading="lazy"></div>
   </div>`;
 }
@@ -1186,6 +1237,7 @@ function openBetSheet({ bet, player, game }) {
     };
     bets.push(nb);
     if (!cache.games[g.id]) cache.games[g.id] = { ...g };
+    if (folds[g.id]) { delete folds[g.id]; saveFolds(); } // le nouveau pari doit se voir
     persist();
     closeSheet();
     toast(`<b>Pari ajouté ✓</b><span>${esc(name)} · ${d.side === 'over' ? 'Plus' : 'Moins'} de ${fmt(L)} ${esc(STAT[d.stat].unit)}</span>`, 'won');
@@ -1320,6 +1372,11 @@ app.addEventListener('click', async e => {
   if (!t) return;
   const act = t.dataset.act;
   if (act === 'add') { state.q = ''; navigate({ name: 'games' }); }
+  else if (act === 'fold') setFold(t.dataset.id, !folds[t.dataset.id]);
+  else if (act === 'fold-all') {
+    const fold = t.dataset.fold === '1';
+    document.querySelectorAll('.game[data-game]').forEach(s => setFold(s.dataset.game, fold));
+  }
   else if (act === 'back') goBack();
   else if (act === 'home') goHome();
   else if (act === 'refresh') {

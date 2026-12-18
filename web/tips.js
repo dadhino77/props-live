@@ -958,6 +958,7 @@ function followPick(i, src = 'picks') {
   if (twinOf(nb)) { toast('<b>Déjà dans Mes paris</b>'); renderTipsBody(); window.scrollTo(0, keepScroll); return; }
   bets.push(nb);
   if (!cache.games[g.id]) cache.games[g.id] = { ...g };
+  if (folds[g.id]) { delete folds[g.id]; saveFolds(); } // match replié dans Mes paris : on le rouvre
   persist();
   toast(`<b>Ajouté à Mes paris ✓</b><span>${esc(p.name)} · plus de ${fmt(p.k - 0.5)} ${esc(STAT_MARKET[p.stat].short)}</span>`, 'won');
   renderTipsBody();

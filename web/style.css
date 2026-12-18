@@ -475,3 +475,26 @@ a.btn { text-decoration: none; }
 .rungs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; margin-top: 8px; }
 .rungs:empty { display: none; }
 .rungs .chip { padding: 8px 0; justify-content: center; font-variant-numeric: tabular-nums; }
+
+/* ------------------------------------------------ Mes paris : matchs en tiroir */
+.game-toggle { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.game-toggle:active .game-head { background: color-mix(in srgb, var(--text) 6%, var(--s2)); }
+.gh-chev { display: inline-flex; color: var(--dim); }
+.gh-chev svg { width: 18px; height: 18px; transition: transform .25s ease; }
+.game.folded .gh-chev svg { transform: rotate(-90deg); }
+.bets-wrap { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .28s ease; }
+.bets-wrap > .bets { min-height: 0; overflow: hidden; }
+.game.folded .bets-wrap { grid-template-rows: 0fr; }
+.game.folded .game-head { border-bottom-color: transparent; }
+.fold-peek { display: none; }
+.game.folded .fold-peek { display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 12px 11px; background: var(--s2); border-top: 1px solid var(--line); }
+.peek { font-size: 12.5px; color: var(--muted); background: var(--s1); border: 1px solid var(--line); border-radius: 99px; padding: 3px 9px; white-space: nowrap; }
+.peek b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
+.peek.live { border-color: color-mix(in srgb, var(--live) 45%, var(--line)); }
+.peek.won b { color: var(--won); }
+.peek.lost b { color: var(--lost); }
+.peek.void, .peek.push { opacity: .65; }
+.fold-all { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 4px 6px; background: none; border: 0; }
+.fold-all svg { width: 16px; height: 16px; transform: rotate(-90deg); transition: transform .25s ease; }
+.fold-all.up svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .bets-wrap, .gh-chev svg, .fold-all svg { transition: none; } }
