@@ -122,6 +122,7 @@ const ICON = {
   list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>',
   history: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3 4v4.5h4.5M12 7.5V12l3 2"/></svg>',
   chev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
+  ticket: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2.5a2.5 2.5 0 0 0 0 5V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2.5a2.5 2.5 0 0 0 0-5z"/><path d="M9 9.5h6M9 14.5h4"/></svg>',
 };
 
 // Onglets sous l'en-tête : mes paris suivis / conseils du soir / historique des conseils (tips.js)
@@ -841,6 +842,7 @@ function renderBoardBody() {
         <h2>Aucun pari suivi</h2>
         <p>Ajoute les joueurs sur lesquels tu as parié : leurs stats se mettront à jour en direct pendant le match.</p>
         <button class="btn primary" data-act="add">${ICON.plus} Ajouter un pari</button>
+        <button class="btn ghost" data-act="import">${ICON.ticket} Importer un ticket</button>
       </div>`;
     return;
   }
@@ -998,6 +1000,7 @@ async function renderGames() {
       <div><b id="daylabel">…</b><small>Heures affichées à l'heure locale</small></div>
       <button class="icon-btn flip" data-act="day" data-d="1" aria-label="Jour suivant">${ICON.back}</button>
     </div>
+    <button class="import-row" data-act="import">${ICON.ticket}<div><b>Importer un ticket</b><small>Capture d'écran Betclic, Winamax… les paris s'ajoutent tout seuls</small></div><i>›</i></button>
     <label class="search">${ICON.search}<input id="q" type="search" placeholder="Chercher un joueur dans tous les matchs" autocomplete="off" enterkeyhint="search"></label>
     <main id="games" class="list"><div class="loading">Chargement des matchs…</div></main>`;
   const q = $('#q');
@@ -1366,12 +1369,341 @@ function openSettings() {
   });
 }
 
+/* ---------------------------------------------------------------- import d'un ticket (capture d'écran) */
+// Betclic, Winamax… : le texte de la capture est lu sur l'appareil par Tesseract.js (chargé à la demande
+// depuis jsDelivr, puis gardé en cache) ; l'image ne quitte jamais le téléphone. On repère chaque
+// « plus de 14,5 », on retrouve le joueur dans les effectifs NBA et son match, puis on fait valider la liste.
+const OCR_LIB = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+const OCR_SRI = 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F';
+let ocrWorker = null, ocrProgress = null;
+
+function loadScript(src, integrity) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = src;
+    if (integrity) { s.integrity = integrity; s.crossOrigin = 'anonymous'; }
+    s.onload = res;
+    s.onerror = () => { s.remove(); rej(new Error('lecteur de texte indisponible (connexion ?)')); };
+    document.head.appendChild(s);
+  });
+}
+
+async function ocrImage(blob) {
+  if (!window.Tesseract) await loadScript(OCR_LIB, OCR_SRI);
+  if (!ocrWorker) {
+    ocrWorker = await Tesseract.createWorker('fra', 1, {
+      logger: m => { if (m.status === 'recognizing text') ocrProgress?.(m.progress); },
+    });
+  }
+  const bmp = await createImageBitmap(blob);
+  // Capture réduite (envoyée par messagerie…) : on l'agrandit, Tesseract lit mieux un texte de 20 px et plus
+  const scale = bmp.width < 900 ? Math.min(3, 1100 / bmp.width) : 1;
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale);
+  c.height = Math.round(bmp.height * scale);
+  const x = c.getContext('2d');
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close?.();
+  const { data } = await ocrWorker.recognize(c);
+  return data.lines.map(l => l.text.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+
+/* ----- lecture du texte : seuils, stat, joueur */
+const TICKET_TH = [
+  { re: /(?:\+|plus)\s*de\s*(\d{1,3}(?:[.,]\d)?)/i, side: 'over', adj: 0 },
+  { re: /(?:moins|-|–)\s*de\s*(\d{1,3}(?:[.,]\d)?)/i, side: 'under', adj: 0 },
+  { re: /au\s*moins\s*(\d{1,2})\b/i, side: 'over', adj: -0.5 },
+  { re: /\b(\d{1,2})\s*\+\s*(?=points?|pts|rebonds?|passes?|paniers?|tirs?)/i, side: 'over', adj: -0.5 },
+  { re: /\b(\d{1,2})\s*(?:points?|pts|rebonds?|passes?(?: d[ée]cisives?)?)\s*ou\s*plus/i, side: 'over', adj: -0.5 },
+];
+
+function ticketAnchor(text) {
+  let best = null;
+  for (const t of TICKET_TH) {
+    const m = t.re.exec(text);
+    if (m && (!best || m.index < best.m.index)) best = { t, m };
+  }
+  if (!best) return null;
+  const raw = best.m[1];
+  let v = parseFloat(raw.replace(',', '.'));
+  if (!/[.,]/.test(raw) && v >= 100) v /= 10; // « 295 » : la virgule a sauté à la lecture
+  if (!(v > 0 && v < 100)) return null;
+  return { at: best.m.index, end: best.m.index + best.m[0].length, side: best.t.side, line: v + best.t.adj };
+}
+
+function ticketStat(text) {
+  const t = norm(text);
+  const pts = /\bpoints?\b|\bpts\b/.test(t), reb = /rebond/.test(t), ast = /passe/.test(t);
+  if (/(?:\b3|trois)\s*points|paniers? a 3|tirs? a 3|\b3 ?pts/.test(t)) return '3PM';
+  if (pts && reb && ast) return 'PRA';
+  if (pts && reb) return 'PR';
+  if (pts && ast) return 'PA';
+  if (reb && ast) return 'RA';
+  if (reb) return 'REB';
+  if (ast) return 'AST';
+  if (/interception/.test(t)) return 'STL';
+  if (/\bcontres?\b/.test(t)) return 'BLK';
+  if (pts) return 'PTS';
+  return null;
+}
+
+// Texte « à plat » pour comparer les noms : sans accents, apostrophes ni points (P.J. → pj)
+const flatName = s => ' ' + norm(s).replace(/[’'`.]/g, '').replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
+const nameKey = s => flatName(s).replace(/ (jr|sr|ii|iii|iv) $/, ' ');
+
+function lev(a, b) {
+  if (a === b) return 0;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+// Cherche un joueur NBA dans un bout de texte : nom complet, puis nom approchant (erreur de lecture), puis nom de famille seul
+function findTicketPlayer(text, players, lastOnly) {
+  const t = flatName(text);
+  let best = null;
+  for (const p of players) {
+    const i = t.indexOf(p.key);
+    if (i >= 0 && (!best || p.key.length > best.p.key.length)) best = { p, at: i };
+  }
+  if (best) return best;
+  const words = t.trim().split(' ');
+  let fz = null;
+  for (const p of players) {
+    const n = p.key.trim().split(' ').length, key = p.key.trim();
+    for (let i = 0; i + n <= words.length; i++) {
+      const w = words.slice(i, i + n).join(' ');
+      if (Math.abs(w.length - key.length) > 3) continue;
+      const sim = 1 - lev(w, key) / Math.max(w.length, key.length);
+      if (sim >= 0.84 && (!fz || sim > fz.sim)) fz = { p, sim, at: t.indexOf(' ' + w + ' ') };
+    }
+  }
+  if (fz) return fz;
+  if (!lastOnly) return null;
+  const hits = players.filter(p => p.lastKey.trim().length >= 4 && t.includes(p.lastKey));
+  const playing = hits.filter(p => p.game);
+  const pool = playing.length ? playing : hits;
+  return pool.length === 1 ? { p: pool[0], at: t.indexOf(pool[0].lastKey) } : null;
+}
+
+// Lignes lues → paris : { player, side, line, stat, guessed, text }
+function parseTicket(lines, players) {
+  const anchors = lines.map(ticketAnchor);
+  const isAnchor = i => !!anchors[i];
+  // Mise en page : marché sous le pari (Betclic) ou marché avant le nom (Winamax)
+  let after = 0, total = 0;
+  anchors.forEach((a, i) => {
+    if (!a) return;
+    total++;
+    const next = lines[i + 1];
+    if (next && !isAnchor(i + 1) && ticketStat(next)) after++;
+  });
+  const statAfter = total && after / total >= 0.5;
+
+  const legs = [];
+  anchors.forEach((a, i) => {
+    if (!a) return;
+    const line = lines[i];
+    const prefix = line.slice(0, a.at);
+    const suffix = line.slice(a.end);
+    const next = lines[i + 1] && !isAnchor(i + 1) ? lines[i + 1] : '';
+    // Fenêtres de recherche du nom : la ligne du seuil, puis on remonte d'une ou deux lignes
+    const wins = [prefix];
+    if (i > 0 && !isAnchor(i - 1)) wins.push(`${lines[i - 1]} ${prefix}`);
+    if (i > 1 && !isAnchor(i - 1) && !isAnchor(i - 2)) wins.push(`${lines[i - 2]} ${lines[i - 1]} ${prefix}`);
+    let hit = null, win = prefix;
+    for (const lastOnly of [false, true]) {
+      for (const w of wins) { hit = findTicketPlayer(w, players, lastOnly); if (hit) { win = w; break; } }
+      if (hit) break;
+    }
+    const before = hit ? flatName(win).slice(0, hit.at) : '';
+    const above = wins[wins.length - 1].slice(0, -prefix.length || undefined); // lignes au-dessus (marché avant le nom)
+    let stat = statAfter ? ticketStat(`${suffix} ${next}`) || ticketStat(before)
+      : ticketStat(before) || ticketStat(above) || ticketStat(`${suffix} ${next}`);
+    const guessed = !stat;
+    if (!stat) stat = 'PTS';
+    legs.push({ player: hit?.p || null, side: a.side, line: a.line, stat, guessed, text: (hit ? win : prefix || line).trim() });
+  });
+  // Même pari lu deux fois (deux captures qui se chevauchent)
+  const seen = new Set();
+  return legs.filter(l => {
+    const k = `${l.player?.id || l.text}|${l.stat}|${l.side}|${l.line}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/* ----- joueurs et matchs du soir */
+async function ticketContext() {
+  const first = await getJSON(`${API}/scoreboard`);
+  const days = [first];
+  if (first.day?.date) days.push(await getJSON(`${API}/scoreboard?dates=${shiftDay(first.day.date, 1).replace(/-/g, '')}`).catch(() => ({})));
+  const games = days.map(d => (d.events || []).map(e => parseGame(e.id, e.competitions[0], e.status)));
+  // Tous les effectifs : un joueur sans match ce soir est signalé au lieu d'être « introuvable »
+  const t = await getJSON(`${API}/teams`).catch(() => ({}));
+  let teamIds = (t.sports?.[0]?.leagues?.[0]?.teams || []).map(x => String(x.team.id));
+  if (!teamIds.length) teamIds = games.flat().flatMap(g => g.teams.map(x => String(x.id)));
+  await Promise.allSettled([...new Set(teamIds)].map(id => getRoster(id)));
+  const gameOf = teamId => {
+    for (const list of games) {
+      const g = list.find(x => x.teams.some(tm => String(tm.id) === teamId) && x.state !== 'post' && !VOID_STATUS.includes(x.sname));
+      if (g) return { g };
+    }
+    const done = games[0].find(x => x.teams.some(tm => String(tm.id) === teamId));
+    return done ? { g: done, over: true } : null;
+  };
+  const players = Object.values(rosters).flat().map(p => {
+    const m = gameOf(p.teamId);
+    return { ...p, key: nameKey(p.name), lastKey: nameKey(p.last), game: m && !m.over ? m.g : null, over: m?.over ? m.g : null };
+  });
+  return { players };
+}
+
+/* ----- écran d'import */
+let importInput = null;
+
+function startImport() {
+  if (ANDROID) {
+    if (nativeAtLeast('1.6')) { ANDROID.pickImages(); return; }
+    showSheet(`<h3 class="sheet-title">Importer un ticket</h3>
+      <p class="imp-sub">Pour choisir une capture dans ta galerie, installe la dernière version de l'appli (une fois, tes paris sont gardés). Tu pourras aussi partager une capture directement vers Props Live.</p>
+      <a class="btn primary block" href="${APK_URL}">Télécharger la mise à jour</a>`);
+    return;
+  }
+  if (!importInput) {
+    importInput = document.createElement('input');
+    importInput.type = 'file';
+    importInput.accept = 'image/*';
+    importInput.multiple = true;
+    importInput.hidden = true;
+    importInput.addEventListener('change', () => {
+      const files = [...importInput.files];
+      importInput.value = '';
+      if (files.length) importTicket(files);
+    });
+    document.body.appendChild(importInput);
+  }
+  importInput.click();
+}
+
+// Captures partagées vers l'appli Android (ou choisies dans sa galerie) : servies par l'appli sous /shared/N
+window.__importShared = n => {
+  const stamp = Date.now();
+  importTicket(Array.from({ length: n }, (_, i) => () => fetch(`/shared/${i}?t=${stamp}`).then(r => {
+    if (!r.ok) throw new Error('capture illisible');
+    return r.blob();
+  })));
+};
+
+async function importTicket(sources) {
+  showSheet(`<h3 class="sheet-title">Import du ticket</h3>
+    <div class="imp-wait"><div class="imp-bar"><i id="imp-fill"></i></div><p id="imp-step">Préparation…</p></div>`);
+  const step = (txt, frac) => {
+    const s = $('#imp-step'), f = $('#imp-fill');
+    if (s) s.textContent = txt;
+    if (f && frac != null) f.style.width = `${Math.round(frac * 100)}%`;
+  };
+  try {
+    const ctxP = ticketContext(); // effectifs et matchs chargés pendant la lecture
+    ctxP.catch(() => {});
+    const lines = [];
+    for (let k = 0; k < sources.length; k++) {
+      const of = sources.length > 1 ? ` ${k + 1}/${sources.length}` : '';
+      step(window.Tesseract ? `Lecture de la capture${of}…` : 'Chargement du lecteur de texte (la 1re fois seulement)…', k / sources.length);
+      const src = sources[k];
+      const blob = typeof src === 'function' ? await src() : src;
+      ocrProgress = p => step(`Lecture de la capture${of}… ${Math.round(p * 100)} %`, (k + p) / sources.length);
+      lines.push(...await ocrImage(blob));
+    }
+    ocrProgress = null;
+    step('Recherche des joueurs…', 1);
+    const { players } = await ctxP;
+    renderImport(parseTicket(lines, players));
+  } catch (e) {
+    ocrProgress = null;
+    if (!state.sheetOpen) return;
+    $('#sheet').innerHTML = `<div class="grip"></div><h3 class="sheet-title">Import impossible</h3>
+      <p class="imp-sub">${esc(e.message || String(e))}. Vérifie ta connexion et réessaie.</p>
+      <button class="btn block" id="imp-close">Fermer</button>`;
+    $('#imp-close').addEventListener('click', closeSheet);
+  }
+}
+
+function renderImport(legs) {
+  if (!state.sheetOpen) return;
+  const rows = legs.map(l => {
+    const p = l.player, g = p?.game;
+    const nb = g && { gameId: g.id, athleteId: p.id, stat: l.stat, side: l.side, line: l.line };
+    const dup = nb && twinOf(nb);
+    return { ...l, g, nb, dup, ok: !!g && !dup };
+  });
+  const okCount = rows.filter(r => r.ok).length;
+  const unit = r => PEEK_UNIT[r.stat] || STAT[r.stat].unit;
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="grip"></div>
+    <h3 class="sheet-title">${rows.length ? `${rows.length} pari${rows.length > 1 ? 's' : ''} trouvé${rows.length > 1 ? 's' : ''}` : 'Aucun pari trouvé'}</h3>
+    ${rows.length ? `<p class="imp-sub">Vérifie la liste et décoche ce qui ne va pas. Tu pourras modifier chaque pari ensuite dans Mes paris.</p>`
+      : `<p class="imp-sub">Aucune ligne « plus de … » avec un joueur n'a été lue. Vérifie que le ticket est en entier sur la capture (noms des joueurs et seuils), puis réessaie.</p>`}
+    <div class="imp-list">${rows.map((r, i) => {
+      const p = r.player;
+      const why = !p ? 'Joueur non reconnu : ajoute-le à la main'
+        : r.dup ? 'Déjà dans Mes paris'
+        : !r.g ? (p.over ? 'Son match est déjà terminé' : 'Pas de match ce soir ni demain')
+        : `${esc(r.g.teams.find(t => String(t.id) === p.teamId)?.abbr || '')} · ${esc(r.g.teams[0].abbr)} @ ${esc(r.g.teams[1].abbr)} · ${kickoff(r.g.date).day} ${kickoff(r.g.date).time}`;
+      return `<label class="imp-row ${r.ok ? '' : 'off'}">
+        <input type="checkbox" data-i="${i}" ${r.ok ? 'checked' : 'disabled'}>
+        ${p ? `<img class="avatar sm" src="${headshot(p.id, 96)}" alt="" loading="lazy">` : '<span class="avatar sm imp-q">?</span>'}
+        <div class="imp-main"><b>${p ? esc(p.name) : `« ${esc(r.text.slice(-40))} »`}</b><small>${why}${r.guessed && p ? ' · <span class="warn">stat à vérifier</span>' : ''}</small></div>
+        <div class="imp-bet"><b>${r.side === 'over' ? '+' : '−'}${fmt(r.line)}</b><small>${esc(unit(r))}</small></div>
+      </label>`;
+    }).join('')}</div>
+    ${okCount ? `<button class="btn primary block" id="imp-add"></button>` : `<button class="btn block" id="imp-add-none">Fermer</button>`}
+    <button class="btn ghost block" id="imp-again">Importer une autre capture</button>`;
+  const addBtn = $('#imp-add', sh);
+  const count = () => {
+    const n = sh.querySelectorAll('.imp-row input:checked').length;
+    if (addBtn) { addBtn.disabled = !n; addBtn.textContent = n ? `Ajouter ${n} pari${n > 1 ? 's' : ''}` : 'Aucun pari coché'; }
+  };
+  sh.querySelectorAll('.imp-row input').forEach(c => c.addEventListener('change', count));
+  count();
+  $('#imp-again', sh).addEventListener('click', startImport);
+  $('#imp-add-none', sh)?.addEventListener('click', closeSheet);
+  addBtn?.addEventListener('click', () => {
+    let added = 0;
+    for (const c of sh.querySelectorAll('.imp-row input:checked')) {
+      const r = rows[Number(c.dataset.i)];
+      if (!r?.ok || twinOf(r.nb)) continue;
+      const g = r.g, p = r.player;
+      bets.push({
+        id: uid(), gameId: g.id, date: g.date, matchup: `${g.teams[0].abbr} @ ${g.teams[1].abbr}`,
+        athleteId: p.id, name: p.name, teamId: p.teamId, teamAbbr: g.teams.find(t => String(t.id) === p.teamId)?.abbr || '',
+        stat: r.stat, side: r.side, line: r.line, created: Date.now() + added, n: {},
+      });
+      if (!cache.games[g.id]) cache.games[g.id] = { ...g };
+      if (folds[g.id]) { delete folds[g.id]; saveFolds(); }
+      added++;
+    }
+    persist();
+    closeSheet();
+    toast(`<b>${added} pari${added > 1 ? 's' : ''} importé${added > 1 ? 's' : ''} ✓</b><span>Depuis ta capture de ticket</span>`, 'won');
+    setTimeout(() => { if (state.view.name !== 'board') goHome(); else renderBoardBody(); }, 260);
+    refresh(true).then(schedule);
+  });
+}
+
 /* ---------------------------------------------------------------- events */
 app.addEventListener('click', async e => {
   const t = e.target.closest('[data-act]');
   if (!t) return;
   const act = t.dataset.act;
   if (act === 'add') { state.q = ''; navigate({ name: 'games' }); }
+  else if (act === 'import') startImport();
   else if (act === 'fold') setFold(t.dataset.id, !folds[t.dataset.id]);
   else if (act === 'fold-all') {
     const fold = t.dataset.fold === '1';

@@ -28,6 +28,7 @@ import android.widget.FrameLayout;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.HashMap;
 
 /** L'appli : l'interface web (dossier web/ embarqué) dans une WebView + un pont vers Android. */
@@ -36,9 +37,12 @@ public class MainActivity extends Activity {
 
     private static final String HOST = "appassets.androidplatform.net";
     private static final int REQ_NOTIF = 7;
+    private static final int REQ_PICK = 8;
     private static final int BG = 0xFF0A0C0F;
     private WebView web;
-    private boolean pageLoaded = false, openTipsPending = false;
+    private boolean pageLoaded = false, openTipsPending = false, importPending = false;
+    // Captures de ticket partagées vers l'appli ou choisies dans la galerie, servies à la page sous /shared/N
+    private volatile Uri[] sharedImages = null;
 
     @SuppressWarnings("deprecation")
     @Override
@@ -71,6 +75,7 @@ public class MainActivity extends Activity {
                 if (!HOST.equals(u.getHost())) return null;
                 String path = u.getPath();
                 if (path == null || path.equals("/") || path.isEmpty()) path = "/index.html";
+                if (path.startsWith("/shared/")) return sharedImage(path.substring(8));
                 try {
                     // Version téléchargée depuis GitHub si elle existe, sinon celle livrée dans l'APK
                     InputStream in = WebUpdater.open(MainActivity.this, path.substring(1));
@@ -92,6 +97,7 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 pageLoaded = true;
                 openTipsIfPending();
+                importIfPending();
             }
         });
         web.addJavascriptInterface(new Bridge(), "PropsAndroid");
@@ -129,13 +135,70 @@ public class MainActivity extends Activity {
         handleIntent(intent);
     }
 
-    // Notification « Conseils du soir » touchée → ouvrir l'onglet Conseils dès que la page est prête
+    // Notification « Conseils du soir » touchée → ouvrir l'onglet Conseils dès que la page est prête.
+    // Capture partagée depuis une autre appli → la page l'importe dès qu'elle est prête.
+    @SuppressWarnings("deprecation")
     private void handleIntent(Intent intent) {
-        if (intent != null && "tips".equals(intent.getStringExtra("tab"))) {
+        if (intent == null) return;
+        if ("tips".equals(intent.getStringExtra("tab"))) {
             intent.removeExtra("tab");
             openTipsPending = true;
             openTipsIfPending();
         }
+        String action = intent.getAction();
+        if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            ArrayList<Uri> uris = new ArrayList<>();
+            if (Intent.ACTION_SEND.equals(action)) {
+                Uri one = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (one != null) uris.add(one);
+            } else {
+                ArrayList<Uri> many = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (many != null) uris.addAll(many);
+            }
+            intent.setAction(Intent.ACTION_MAIN); // ne pas réimporter si l'activité est recréée
+            if (!uris.isEmpty()) offerImages(uris.toArray(new Uri[0]));
+        }
+    }
+
+    private void offerImages(Uri[] uris) {
+        sharedImages = uris;
+        importPending = true;
+        importIfPending();
+    }
+
+    private void importIfPending() {
+        Uri[] list = sharedImages;
+        if (!importPending || !pageLoaded || web == null || list == null) return;
+        importPending = false;
+        web.evaluateJavascript("window.__importShared && window.__importShared(" + list.length + ")", null);
+    }
+
+    private WebResourceResponse sharedImage(String index) {
+        try {
+            Uri[] list = sharedImages;
+            int k = Integer.parseInt(index);
+            if (list != null && k >= 0 && k < list.length) {
+                String type = getContentResolver().getType(list[k]);
+                InputStream in = getContentResolver().openInputStream(list[k]);
+                if (in != null) return new WebResourceResponse(type != null ? type : "image/jpeg", null, in);
+            }
+        } catch (Exception ignored) {
+            // capture plus accessible : la page affichera « capture illisible »
+        }
+        return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", new HashMap<>(), new ByteArrayInputStream(new byte[0]));
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        if (code != REQ_PICK) { super.onActivityResult(code, result, data); return; }
+        if (result != RESULT_OK || data == null) return;
+        ArrayList<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int k = 0; k < data.getClipData().getItemCount(); k++) uris.add(data.getClipData().getItemAt(k).getUri());
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        if (!uris.isEmpty()) offerImages(uris.toArray(new Uri[0]));
     }
 
     private void openTipsIfPending() {
@@ -271,6 +334,20 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String webVersion() {
             return Engine.prefs(MainActivity.this).getString("webVersion", "");
+        }
+
+        /** Choisir une ou plusieurs captures de ticket dans la galerie (import des paris). */
+        @JavascriptInterface
+        public void pickImages() {
+            runOnUiThread(() -> {
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                try {
+                    startActivityForResult(Intent.createChooser(pick, "Capture du ticket"), REQ_PICK);
+                } catch (Exception ignored) {
+                    // aucune galerie disponible
+                }
+            });
         }
 
         @JavascriptInterface
