@@ -950,11 +950,13 @@ function followPick(i, src = 'picks') {
   if (!p) return;
   const keepScroll = window.scrollY;
   const g = p.game;
-  bets.push({
+  const nb = {
     id: uid(), gameId: g.id, date: g.date, matchup: `${g.teams[0].abbr} @ ${g.teams[1].abbr}`,
     athleteId: p.aid, name: p.name, teamId: p.teamId, teamAbbr: p.teamAbbr,
     stat: p.stat, side: 'over', line: p.k - 0.5, created: Date.now(), n: {},
-  });
+  };
+  if (twinOf(nb)) { toast('<b>Déjà dans Mes paris</b>'); renderTipsBody(); window.scrollTo(0, keepScroll); return; }
+  bets.push(nb);
   if (!cache.games[g.id]) cache.games[g.id] = { ...g };
   persist();
   toast(`<b>Ajouté à Mes paris ✓</b><span>${esc(p.name)} · plus de ${fmt(p.k - 0.5)} ${esc(STAT_MARKET[p.stat].short)}</span>`, 'won');

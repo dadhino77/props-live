@@ -467,3 +467,11 @@ a.btn { text-decoration: none; }
 .rec-box { grid-column: 2 / -1; margin-top: -5px; font-size: 11.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rec-box b { color: var(--muted); font-weight: 800; }
 .rec-res { white-space: nowrap; }
+
+/* ------------------------------------------------ ajout : pari déjà suivi */
+.preview .twin { display: block; margin-top: 6px; color: var(--warn); font-size: 13px; font-weight: 600; }
+
+/* ------------------------------------------------ ajout : paliers en un geste */
+.rungs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; margin-top: 8px; }
+.rungs:empty { display: none; }
+.rungs .chip { padding: 8px 0; justify-content: center; font-variant-numeric: tabular-nums; }

@@ -210,6 +210,24 @@ const saveSync = () => { try { localStorage.setItem(SYNC_KEY, JSON.stringify(syn
 const betPrint = b => JSON.stringify([b.gameId, b.athleteId, b.stat, b.side, b.line]);
 const betStamp = b => b.updatedAt || b.created || 0;
 
+// Anti-doublon : un même pari (match, joueur, stat, plus/moins, ligne) n'apparaît qu'une fois.
+const betKey = b => [b.gameId, b.athleteId, b.stat, b.side, Number(b.line)].map(String).join('|');
+const twinOf = (b, exceptId) => bets.find(x => x.id !== exceptId && betKey(x) === betKey(b));
+// Retire les doublons déjà là (pari saisi deux fois, ou une fois sur le PC et une fois sur le téléphone).
+// On garde le plus ancien : chaque appareil fait le même choix, et la suppression se synchronise.
+function dedupeBets() {
+  const keep = new Map();
+  const oldest = [...bets].sort((a, c) => (a.created || 0) - (c.created || 0) || String(a.id).localeCompare(String(c.id)));
+  for (const b of oldest) {
+    const first = keep.get(betKey(b));
+    if (first) first.n = { ...(b.n || {}), ...(first.n || {}) }; // alertes déjà envoyées : pas de rappel
+    else keep.set(betKey(b), b);
+  }
+  const removed = bets.length - keep.size;
+  if (removed) { const kept = new Set(keep.values()); bets = bets.filter(b => kept.has(b)); }
+  return removed;
+}
+
 // Appelé à chaque enregistrement : date les paris créés ou modifiés, note les suppressions.
 function trackBetChanges() {
   const now = Date.now(), next = {};
@@ -266,6 +284,7 @@ function mergeRemote(remote) {
   bets = merged;
   syncSnap = Object.fromEntries(bets.map(b => [b.id, betPrint(b)]));
   persist();
+  if (dedupeBets()) persist(); // le même pari ajouté sur les deux appareils
   return true;
 }
 
@@ -1051,9 +1070,22 @@ function closeSheet() { if (history.state?.sheet) history.back(); else hideSheet
 
 $('#sheet-backdrop').addEventListener('click', e => { if (e.target.id === 'sheet-backdrop') closeSheet(); });
 
+// Paliers des bookmakers : les boutons + et − sautent d'un palier à l'autre (on peut toujours taper une autre ligne).
+// Points : 9,5 · 14,5 · 19,5 · 24,5 · 29,5 · 34,5 · 39,5… (10, 15, 20… points ou plus).
+const RUNGS = { PTS: { first: 9.5, step: 5, quick: 7 } };
+function stepLine(stat, cur, dir) {
+  const r = RUNGS[stat];
+  if (!r) return cur == null ? STAT[stat].def : Math.max(0.5, cur + dir);
+  if (cur == null) return r.first;
+  if (dir < 0 && cur < r.first) return Math.max(0.5, cur - 1); // ligne tapée sous le 1er palier
+  const i = (cur - r.first) / r.step; // position de la ligne actuelle dans les paliers
+  const next = dir > 0 ? Math.floor(i + 1e-9) + 1 : Math.ceil(i - 1e-9) - 1;
+  return r.first + Math.max(0, next) * r.step;
+}
+
 function openBetSheet({ bet, player, game }) {
   const editing = !!bet;
-  const d = editing ? { ...bet } : { stat: 'PTS', side: 'over', line: '' };
+  const d = editing ? { ...bet } : { stat: 'PTS', side: 'over', line: STAT.PTS.def }; // nouveau pari : 19,5 pts présélectionné
   const g = editing ? cache.games[bet.gameId] : game;
   const name = editing ? bet.name : player.name;
   const aid = editing ? bet.athleteId : player.id;
@@ -1086,6 +1118,7 @@ function openBetSheet({ bet, player, game }) {
       <input id="f-line" inputmode="decimal" autocomplete="off" placeholder="${fmt(STAT[d.stat].def)}" value="${d.line !== '' ? fmt(d.line) : ''}">
       <button type="button" data-step="1" aria-label="Plus 1">+</button>
     </div>
+    <div class="rungs" id="f-rungs"></div>
     <div class="preview" id="f-preview"></div>
     <button class="btn primary block" id="f-save">${editing ? 'Enregistrer' : 'Ajouter le pari'}</button>
     ${editing ? `<button class="btn danger block ghost" id="f-del">Supprimer ce pari</button>` : ''}
@@ -1093,15 +1126,25 @@ function openBetSheet({ bet, player, game }) {
 
   const sh = $('#sheet');
   const lineIn = $('#f-line', sh);
+  const sheetTwin = L => (L == null ? null : twinOf({ gameId: g?.id ?? bet.gameId, athleteId: aid, stat: d.stat, side: d.side, line: L }, bet?.id));
   const preview = () => {
     const L = parseLine(lineIn.value);
     const st = STAT[d.stat];
+    const twin = sheetTwin(L);
+    const r = RUNGS[d.stat];
+    $('#f-rungs', sh).innerHTML = !r ? '' : Array.from({ length: r.quick }, (_, j) => r.first + j * r.step)
+      .map(v => `<button type="button" class="chip ${L === v ? 'on' : ''}" data-v="${v}">${fmt(v)}</button>`).join('');
     $('#f-preview', sh).innerHTML = L == null ? '' :
-      `${esc(name)} · <b>${d.side === 'over' ? 'Plus' : 'Moins'} de ${fmt(L)} ${esc(st.unit)}</b>`;
-    $('#f-save', sh).disabled = L == null;
+      `${esc(name)} · <b>${d.side === 'over' ? 'Plus' : 'Moins'} de ${fmt(L)} ${esc(st.unit)}</b>`
+      + (twin ? `<span class="twin">Tu suis déjà ce pari. Change la ligne ou la stat pour en ajouter un autre.</span>` : '');
+    $('#f-save', sh).disabled = L == null || !!twin;
+    $('#f-save', sh).textContent = twin ? 'Déjà dans Mes paris' : editing ? 'Enregistrer' : 'Ajouter le pari';
   };
   sh.querySelectorAll('#f-stat .chip').forEach(c => c.addEventListener('click', () => {
+    // ligne encore sur la valeur proposée : on propose celle de la nouvelle stat
+    const proposed = !editing && parseLine(lineIn.value) === STAT[d.stat].def;
     d.stat = c.dataset.v;
+    if (proposed) lineIn.value = fmt(STAT[d.stat].def);
     sh.querySelectorAll('#f-stat .chip').forEach(x => x.classList.toggle('on', x === c));
     lineIn.placeholder = fmt(STAT[d.stat].def);
     preview();
@@ -1112,18 +1155,22 @@ function openBetSheet({ bet, player, game }) {
     preview();
   }));
   sh.querySelectorAll('[data-step]').forEach(btn => btn.addEventListener('click', () => {
-    const cur = parseLine(lineIn.value);
-    const base = cur == null ? STAT[d.stat].def : cur + Number(btn.dataset.step);
-    lineIn.value = fmt(Math.max(0.5, base));
+    lineIn.value = fmt(stepLine(d.stat, parseLine(lineIn.value), Number(btn.dataset.step)));
     preview();
   }));
+  $('#f-rungs', sh).addEventListener('click', e => {
+    const c = e.target.closest('[data-v]');
+    if (!c) return;
+    lineIn.value = fmt(Number(c.dataset.v));
+    preview();
+  });
   lineIn.addEventListener('input', preview);
   lineIn.addEventListener('keydown', e => { if (e.key === 'Enter') $('#f-save', sh).click(); });
   preview();
 
   $('#f-save', sh).addEventListener('click', () => {
     const L = parseLine(lineIn.value);
-    if (L == null) return;
+    if (L == null || sheetTwin(L)) return;
     if (editing) {
       Object.assign(bet, { stat: d.stat, side: d.side, line: L, n: {} });
       persist();
@@ -1326,6 +1373,8 @@ window.addEventListener('online', () => refresh(true).then(schedule));
 
 /* ---------------------------------------------------------------- boot */
 history.replaceState({ v: { name: 'board' }, depth: 0 }, '');
+trackBetChanges(); // photo des paris, pour que la synchro voie les doublons retirés ci-dessous
+if (dedupeBets()) persist();
 for (const b of bets) prevValues[b.id] = evaluate(b).value;
 render();
 refresh(true).then(schedule).then(autoClean);
