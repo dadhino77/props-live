@@ -6,13 +6,13 @@
 // Si ESPN refuse ou si la dernière analyse est récente, on republie la précédente telle quelle.
 // Usage : node scripts/build-foot.mjs [--force]
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { COMPS, LEAGUES, UEFA, engine, usable, predict, seasonOf, over } from './foot-model.mjs';
+import { COMPS, LEAGUES, UEFA, engine, usable, predict, predictGoals, scores, chance, seasonOf, over } from './foot-model.mjs';
 
 const PAGES = 'https://dadhino77.github.io/props-live/';
 const OUT = 'web/data';
 const API = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 const CUPS = ['fra.coupe_de_france', 'eng.fa', 'eng.league_cup', 'ger.dfb_pokal', 'esp.copa_del_rey', 'ita.coppa_italia']; // pour le repos seulement
-const MODEL = 1;                 // à augmenter quand le calcul change, pour forcer une nouvelle analyse
+const MODEL = 2;                 // à augmenter quand le calcul change, pour forcer une nouvelle analyse
 const MIN_AGE = 2.5 * 3600e3;    // pas plus d'une analyse toutes les 2 h 30
 const AHEAD = 10 * 864e5;
 const PAUSE = 500;               // une demande à la fois, avec une pause
@@ -128,7 +128,7 @@ for (const c of [...COMPS, ...CUPS]) for (const m of span) {
     if (g.state === 'post' && g.t > from) {
       const r = { t: g.t, c, h: g.h, a: g.a, n: g.n, g: g.g, ...(usable(g) ? { sh: g.sh, so: g.so } : {}) };
       const p = predicted.get(keyOf(g)), before = results[keyOf(g)]?.p;
-      if (before) r.p = before; else if (p && oldFoot.at < g.t) r.p = { sh: p.sh, so: p.so };
+      if (before) r.p = before; else if (p && oldFoot.at < g.t) r.p = { sh: p.sh, so: p.so, g: p.g };
       results[keyOf(g)] = r; put(r);
     } else if (g.state === 'pre' && g.t > now - 3600e3 && g.t < now + AHEAD) upcoming.push(g);
   }
@@ -148,18 +148,18 @@ for (const g of list) {
   const league = LEAGUES.includes(g.c), tab = league ? tables[g.c + g.y] ??= {} : null;
   if (usable(g)) {
     (h2h[pair(g.h, g.a)] ??= []).push(g);
-    for (const [i, id] of [[0, g.h], [1, g.a]]) { const l = last[id] ??= []; l.push({ t: g.t, f: [g.sh[i], g.so[i]], a: [g.sh[1 - i], g.so[1 - i]] }); if (l.length > 5) l.shift(); }
+    for (const [i, id] of [[0, g.h], [1, g.a]]) { const l = last[id] ??= []; l.push({ t: g.t, f: [g.sh[i], g.so[i], g.g[i]], a: [g.sh[1 - i], g.so[1 - i], g.g[1 - i]] }); if (l.length > 5) l.shift(); }
     // Affiches du même type : ce que donnent vraiment « haut contre bas de tableau », etc. (au moins 8 journées jouées)
     if (league && g.y >= 2023 && Math.min(tab[g.h]?.n || 0, tab[g.a]?.n || 0) >= 8) {
       const o = order(tab), rh = o.indexOf(g.h), ra = o.indexOf(g.a), top = rh < ra ? 0 : 1;
-      const x = types[[zone(rh, o.length), zone(ra, o.length)].sort().join('')] ??= { n: 0, sh: [0, 0], so: [0, 0] };
-      x.n++; for (const s of ['sh', 'so']) { x[s][0] += g[s][top]; x[s][1] += g[s][1 - top]; }
+      const x = types[[zone(rh, o.length), zone(ra, o.length)].sort().join('')] ??= { n: 0, sh: [0, 0], so: [0, 0], g: [0, 0] };
+      x.n++; for (const s of ['sh', 'so', 'g']) { x[s][0] += g[s][top]; x[s][1] += g[s][1 - top]; }
     }
   }
   if (league) for (const [i, id] of [[0, g.h], [1, g.a]]) { const r = tab[id] ??= { p: 0, n: 0, gd: 0, gf: 0 }, d = g.g[i] - g.g[1 - i]; r.n++; r.gd += d; r.gf += g.g[i]; r.p += d > 0 ? 3 : d === 0 ? 1 : 0; }
   eng.update(g);
 }
-for (const x of Object.values(types)) for (const s of ['sh', 'so']) x[s] = x[s].map(v => +(v / x.n).toFixed(1));
+for (const x of Object.values(types)) for (const s of ['sh', 'so', 'g']) x[s] = x[s].map(v => +(v / x.n).toFixed(1));
 
 /* ---------------------------------------------------------------- cotes des matchs proches (pas toujours dans le calendrier) */
 upcoming.sort((a, b) => a.t - b.t);
@@ -177,18 +177,18 @@ for (const g of [...list.filter(g => g.t > now - 60 * 864e5), ...calendar]) for 
 const matches = [];
 for (const g of upcoming) {
   if (Math.min(eng.played(g.h), eng.played(g.a)) < 5) continue; // pas assez de matchs pour noter l'équipe
-  const y = seasonOf(g.t), p = predict(eng, { ...g, y }, params, g.odds), tab = tables[g.c + y], o = tab ? order(tab) : [];
+  const y = seasonOf(g.t), p = predict(eng, { ...g, y }, params, g.odds), goals = predictGoals(eng, { ...g, y }, params, g.odds), tab = tables[g.c + y], o = tab ? order(tab) : [];
   const rank = [g.h, g.a].map(id => o.indexOf(id) + 1), pts = [g.h, g.a].map(id => tab?.[id]?.p ?? null);
   const rest = [], load = [];
   for (const id of [g.h, g.a]) { const prev = [...(dates[id] || [])].map(x => x * 36e5).filter(t => t < g.t - 12 * 3600e3); rest.push(prev.length ? Math.round((g.t - Math.max(...prev)) / 864e5) : null); load.push(prev.filter(t => g.t - t < 15 * 864e5).length); }
-  const five = id => { const l = last[id] || []; return l.length ? { n: l.length, f: [0, 1].map(j => +(l.reduce((s, x) => s + x.f[j], 0) / l.length).toFixed(1)), a: [0, 1].map(j => +(l.reduce((s, x) => s + x.a[j], 0) / l.length).toFixed(1)) } : null; };
+  const five = id => { const l = last[id] || []; return l.length ? { n: l.length, f: [0, 1, 2].map(j => +(l.reduce((s, x) => s + x.f[j], 0) / l.length).toFixed(1)), a: [0, 1, 2].map(j => +(l.reduce((s, x) => s + x.a[j], 0) / l.length).toFixed(1)) } : null; };
   const duels = (h2h[pair(g.h, g.a)] || []).slice(-6), avg = (s, id) => +(duels.reduce((v, x) => v + x[s][x.h === id ? 0 : 1], 0) / duels.length).toFixed(1);
   let type = null;
-  if (rank[0] && rank[1] && Math.min(tab[g.h].n, tab[g.a].n) >= 8) { const z = rank.map(r => zone(r - 1, o.length)), x = types[[...z].sort().join('')]; if (x?.n >= 100) type = { z, n: x.n, sh: x.sh, so: x.so }; }
+  if (rank[0] && rank[1] && Math.min(tab[g.h].n, tab[g.a].n) >= 8) { const z = rank.map(r => zone(r - 1, o.length)), x = types[[...z].sort().join('')]; if (x?.n >= 100) type = { z, n: x.n, sh: x.sh, so: x.so, g: x.g }; }
   matches.push({
-    id: g.id, t: g.t, tbd: g.tbd || undefined, c: g.c, h: g.h, a: g.a, odds: p.odds, sh: p.sh.map(v => +v.toFixed(2)), so: p.so.map(v => +v.toFixed(2)),
+    id: g.id, t: g.t, tbd: g.tbd || undefined, c: g.c, h: g.h, a: g.a, odds: p.odds, sh: p.sh.map(v => +v.toFixed(2)), so: p.so.map(v => +v.toFixed(2)), g: goals.map(v => +v.toFixed(3)),
     rank: rank[0] && rank[1] ? rank : null, pts: rank[0] && rank[1] ? pts : null, teams: o.length || null, rest, load, last: [five(g.h), five(g.a)],
-    h2h: duels.length ? { n: duels.length, sh: [avg('sh', g.h), avg('sh', g.a)], so: [avg('so', g.h), avg('so', g.a)] } : null, type, big: DERBIES.has(pair(g.h, g.a)) || undefined,
+    h2h: duels.length ? { n: duels.length, sh: [avg('sh', g.h), avg('sh', g.a)], so: [avg('so', g.h), avg('so', g.a)], g: [avg('g', g.h), avg('g', g.a)] } : null, type, big: DERBIES.has(pair(g.h, g.a)) || undefined,
   });
 }
 
@@ -198,11 +198,9 @@ const live = { matches: 0, n: 0, said: 0, won: 0 };
 for (const g of Object.values(results)) {
   if (!g.p || !usable(g)) continue;
   live.matches++;
-  for (const s of ['sh', 'so']) for (const i of [0, 1]) for (const line of LINES[s]) {
-    let p = over(line, g.p[s][i], params[s].r), w = g[s][i] > line;
-    if (p < 0.5) { p = 1 - p; w = !w; }
-    if (p >= 0.7 && p < 0.9) { live.n++; live.said += p; live.won += w; }
-  }
+  const check = (p, w) => { if (p < 0.5) { p = 1 - p; w = !w; } if (p >= 0.7 && p < 0.9) { live.n++; live.said += p; live.won += w; } };
+  for (const s of ['sh', 'so']) for (const i of [0, 1]) for (const line of LINES[s]) check(over(line, g.p[s][i], params[s].r), g[s][i] > line);
+  if (g.p.g) { const grid = scores(...g.p.g, params.g.rho); for (const line of [1.5, 2.5, 3.5, 4.5]) check(chance(grid, (i, j) => i + j > line), g.g[0] + g.g[1] > line); }
 }
 if (live.n) { live.said = +(live.said / live.n).toFixed(3); live.won = +(live.won / live.n).toFixed(3); }
 
@@ -210,7 +208,7 @@ const shown = new Set(matches.flatMap(m => [m.h, m.a]));
 const foot = {
   model: MODEL, at: now, comps: Object.fromEntries([...LEAGUES, ...UEFA].map(c => [c, NAMES[c]])),
   teams: Object.fromEntries([...shown].map(id => [id, { n: names[id], s: short[id] || names[id] }])),
-  r: { sh: [params.sh.r, params.sh.rTotal], so: [params.so.r, params.so.rTotal] }, test: params.test, live, matches,
+  r: { sh: [params.sh.r, params.sh.rTotal], so: [params.so.r, params.so.rTotal] }, rho: params.g.rho, test: params.test, live, matches,
 };
 const upTo = Math.max(...list.filter(g => g.t <= now).map(g => g.t));
 publish(foot, { upTo, teams: Object.fromEntries(Object.entries(names).filter(([id]) => !seed.teams[id])), short, rows: results });

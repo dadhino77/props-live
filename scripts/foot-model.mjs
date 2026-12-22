@@ -1,4 +1,4 @@
-// Moteur Foot : tirs et tirs cadrés attendus par équipe.
+// Moteur Foot : buts, tirs et tirs cadrés attendus par équipe.
 //  - Chaque équipe a une note d'attaque et une note de défense, corrigées après chaque match
 //    (les matchs récents comptent plus ; l'adversaire et le lieu sont pris en compte).
 //  - La prévision mélange les notes tirs / tirs cadrés / buts et, si elles existent, les cotes du match.
@@ -71,6 +71,11 @@ export function engine() {
       const main = R[key].sides(g, i), other = R[key === 'sh' ? 'so' : 'sh'].sides(g, i), goals = R.g.sides(g, i);
       return { mean: R[key].mean(g, i), x: [other.t.A - main.t.A, other.o.D - main.o.D, goals.t.A - goals.t.D - goals.o.A + goals.o.D] };
     },
+    // Buts : note de buts, complétée par ce que disent les tirs et les tirs cadrés de l'équipe et de son adversaire
+    goals(g, i) {
+      const s = R.g.sides(g, i), on = R.so.sides(g, i), all = R.sh.sides(g, i);
+      return { mean: R.g.mean(g, i), x: [on.t.A - s.t.A, on.o.D - s.o.D, all.t.A - on.t.A, all.o.D - on.o.D] };
+    },
     played: id => R.sh.played(id), // matchs avec statistiques (6 au plus venant de la saison d'avant)
     update(g) { if (usable(g)) { R.sh.update(g); R.so.update(g); } R.g.update(g); },
   };
@@ -87,6 +92,37 @@ export function predict(eng, g, params, odds) {
     });
   }
   return out;
+}
+
+/* Buts : probabilité de chaque score (Poisson, avec la correction de Dixon-Coles sur les petits scores) */
+export function scores(a, b, rho) {
+  const p = m => { const v = [Math.exp(-m)]; for (let k = 1; k <= 12; k++) v.push(v[k - 1] * m / k); return v; };
+  const A = p(a), B = p(b), out = [];
+  let sum = 0;
+  for (let i = 0; i <= 12; i++) for (let j = 0; j <= 12; j++) {
+    const fix = i > 1 || j > 1 ? 1 : !i && !j ? 1 - a * b * rho : !i ? 1 + a * rho : !j ? 1 + b * rho : 1 - rho;
+    const v = A[i] * B[j] * fix;
+    sum += v; out.push([i, j, v]);
+  }
+  for (const s of out) s[2] /= sum;
+  return out;
+}
+export const chance = (grid, test) => grid.reduce((s, [i, j, p]) => s + (test(i, j) ? p : 0), 0);
+
+// Buts attendus de chaque équipe. Avec les cotes, on cale le total sur le « plus de 2,5 buts » du marché
+// (plus précis que nos notes sur les saisons passées) ; nos notes gardent la répartition entre les équipes.
+export function predictGoals(eng, g, params, odds, weight = 1) {
+  const mk = market(odds), b = params.g[mk ? 'odds' : 'plain'];
+  const m = [0, 1].map(i => {
+    const { mean, x } = eng.goals(g, i);
+    const v = mk ? [...x, (i ? -1 : 1) * mk.sup, mk.tot, Math.abs(mk.sup)] : x;
+    return mean * Math.exp(v.reduce((s, xi, j) => s + xi * b[j + 1], b[0]));
+  });
+  if (!mk || !weight) return m;
+  const target = 1 / (1 + Math.exp(-mk.tot));
+  let lo = 0.4, hi = 2.5;
+  for (let k = 0; k < 30; k++) { const f = (lo + hi) / 2; if (chance(scores(m[0] * f, m[1] * f, params.g.rho), (i, j) => i + j > 2) < target) lo = f; else hi = f; }
+  return m.map(v => v * lo ** weight);
 }
 
 /* Loi binomiale négative : probabilité de dépasser une ligne */

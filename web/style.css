@@ -560,3 +560,26 @@ a.btn { text-decoration: none; }
 .foot-out small { color: var(--muted); font-size: 13px; }
 .foot-body .pick-why { margin: 2px 0 12px; }
 @media (prefers-reduced-motion: reduce) { .foot-chev svg { transition: none; } }
+
+/* Foot : filtres, « Plus probables », buts */
+.foot-seg button { min-height: 40px; }
+.foot-chips { display: flex; gap: 7px; overflow-x: auto; margin: 0 -12px; padding: 5px 12px; scrollbar-width: none; }
+.foot-chips::-webkit-scrollbar { display: none; }
+.foot-chips .chip { flex: none; white-space: nowrap; font-size: 13.5px; }
+.foot-chips + .foot-seg { margin-top: 7px; }
+.foot-min { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 2px; }
+.foot-min small { flex: none; color: var(--muted); font-size: 13px; }
+.foot-min .chips { flex-wrap: nowrap; gap: 5px; }
+.foot-min .chip { padding: 7px 10px; font-size: 13px; }
+.foot-top { background: var(--s1); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; margin-bottom: 10px; }
+.foot-pick { width: 100%; display: flex; align-items: center; gap: 10px; padding: 11px 12px; text-align: left; }
+.foot-pick + .foot-pick { border-top: 1px solid var(--line); }
+.foot-pick:active { background: var(--s2); }
+.foot-pick-txt { flex: 1; min-width: 0; }
+.foot-pick-txt b { display: block; font-size: 14.5px; }
+.foot-pick-txt small { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; }
+.foot-pick-p { flex: none; text-align: right; }
+.foot-pick-p b { display: block; font-size: 18px; color: var(--won); }
+.foot-pick-p small { color: var(--muted); font-size: 12px; }
+.foot-note { margin: 8px 2px 14px; color: var(--muted); font-size: 13px; }
+.foot-lines small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--muted); }
