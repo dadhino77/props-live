@@ -113,7 +113,10 @@ for (const g of Object.values(results)) put(g);
 /* ---------------------------------------------------------------- résultats récents et calendrier */
 const from = Math.min(now, Math.max(seedEnd, oldRes?.upTo || 0)) - 2 * 864e5; // on revérifie 2 jours : ESPN corrige parfois ses stats
 const span = months(from, now + AHEAD), upcoming = [], calendar = [];
-const predicted = new Map((oldFoot?.matches || []).map(m => [keyOf({ h: m.h, a: m.a, t: m.t }), m]));
+// Dernière prévision faite avant chaque coup d'envoi, gardée jusqu'au résultat (même si une analyse tombe pendant le match)
+const pending = { ...(oldRes?.pending || {}) };
+const keep = (at, m) => { if (at < m.t) pending[keyOf(m)] = { t: m.t, sh: m.sh, so: m.so, g: m.g }; };
+for (const m of oldFoot?.matches || []) keep(oldFoot.at, m);
 let ok = 0;
 for (const c of [...COMPS, ...CUPS]) for (const m of span) {
   const d = await espn(`${c}/scoreboard?dates=${m}&limit=200`);
@@ -127,8 +130,8 @@ for (const c of [...COMPS, ...CUPS]) for (const m of span) {
     if (CUPS.includes(c)) continue;
     if (g.state === 'post' && g.t > from) {
       const r = { t: g.t, c, h: g.h, a: g.a, n: g.n, g: g.g, ...(usable(g) ? { sh: g.sh, so: g.so } : {}) };
-      const p = predicted.get(keyOf(g)), before = results[keyOf(g)]?.p;
-      if (before) r.p = before; else if (p && oldFoot.at < g.t) r.p = { sh: p.sh, so: p.so, g: p.g };
+      const p = pending[keyOf(g)], before = results[keyOf(g)]?.p;
+      if (before) r.p = before; else if (p) r.p = { sh: p.sh, so: p.so, g: p.g };
       results[keyOf(g)] = r; put(r);
     } else if (g.state === 'pre' && g.t > now - 3600e3 && g.t < now + AHEAD) upcoming.push(g);
   }
@@ -210,6 +213,8 @@ const foot = {
   teams: Object.fromEntries([...shown].map(id => [id, { n: names[id], s: short[id] || names[id] }])),
   r: { sh: [params.sh.r, params.sh.rTotal], so: [params.so.r, params.so.rTotal] }, rho: params.g.rho, test: params.test, live, matches,
 };
+for (const m of matches) keep(now, m);
+for (const [k, p] of Object.entries(pending)) if (results[k]?.p || p.t < now - 4 * 864e5) delete pending[k]; // résultat enregistré, ou match reporté
 const upTo = Math.max(...list.filter(g => g.t <= now).map(g => g.t));
-publish(foot, { upTo, teams: Object.fromEntries(Object.entries(names).filter(([id]) => !seed.teams[id])), short, rows: results });
+publish(foot, { upTo, teams: Object.fromEntries(Object.entries(names).filter(([id]) => !seed.teams[id])), short, rows: results, pending });
 console.log(`Foot : ${calls} appels, ${Object.keys(results).length} résultats ajoutés, ${matches.length} matchs à venir (${matches.filter(m => m.odds).length} avec cotes), vérifiés depuis le lancement : ${live.matches}`);
