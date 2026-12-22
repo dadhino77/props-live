@@ -965,3 +965,220 @@ function followPick(i, src = 'picks') {
   window.scrollTo(0, keepScroll);
   refresh(true).then(schedule);
 }
+
+/* ------------------------------------------------------------------ onglet Foot : tirs et tirs cadrés par équipe */
+// Le serveur publie les tirs attendus de chaque équipe (scripts/build-foot.mjs). L'appli en tire la probabilité de chaque palier.
+const FOOT_KEY = 'pl.foot.v1';       // dernière analyse affichée (hors ligne)
+const FOOT_ME_KEY = 'pl.footme.v1';  // choix de l'utilisateur : stat affichée, absents, cotes saisies
+const FOOT_ABSENT = 0.92;            // joueur clé absent : réglage à la main, non mesuré sur les saisons passées
+const FOOT_MARGIN = 1.05;            // sécurité de 5 % sur la cote mini
+const FOOT_LABEL = { so: 'tirs cadrés', sh: 'tirs' };
+const footMe = { stat: 'so', out: {}, odds: {}, ...load(FOOT_ME_KEY, {}) };
+const footState = { data: null, error: null, loading: false, open: {}, sel: {} };
+const saveFootMe = () => { try { localStorage.setItem(FOOT_ME_KEY, JSON.stringify(footMe)); } catch { /* plein */ } };
+
+function lgam(x) {
+  const c = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.001208650973866179, -5.395239384953e-6];
+  let y = x, s = 1.000000000190015;
+  for (const v of c) s += v / ++y;
+  return (x + 0.5) * Math.log(x + 5.5) - (x + 5.5) + Math.log(2.5066282746310005 * s / x);
+}
+// Probabilité de dépasser la ligne quand on attend m tirs (loi binomiale négative, dispersion r)
+function footOver(line, m, r) {
+  let s = 0;
+  for (let y = 0; y <= Math.floor(line); y++) s += Math.exp(lgam(y + r) - lgam(r) - lgam(y + 1) + r * Math.log(r / (r + m)) + y * Math.log(m / (r + m)));
+  return Math.min(1, Math.max(0, 1 - s));
+}
+
+// Tirs attendus : [domicile, extérieur, total], absents cochés compris
+function footMeans(m, stat) {
+  const out = footMe.out[m.id] || [];
+  const v = m[stat].map((x, i) => (out[i] ? x * FOOT_ABSENT : x));
+  return [...v, v[0] + v[1]];
+}
+const footProba = (m, stat, who, line, side) => {
+  const p = footOver(line, footMeans(m, stat)[who], footState.data.r[stat][who === 2 ? 1 : 0]);
+  return side === 'under' ? 1 - p : p;
+};
+// Paliers utiles : ceux qui ont entre 10 et 92 % de chances, 6 au maximum, centrés sur l'attendu
+function footLines(m, stat, who) {
+  const mean = footMeans(m, stat)[who], step = stat === 'sh' && who === 2 ? 2 : 1, mid = Math.floor(mean) + 0.5, all = [];
+  for (let l = mid - 5 * step; l <= mid + 5 * step; l += step) if (l > 0) { const p = footProba(m, stat, who, l, 'over'); if (p >= 0.1 && p <= 0.92) all.push(l); }
+  while (all.length > 6) { if (mean - all[0] > all[all.length - 1] - mean) all.shift(); else all.pop(); }
+  return all;
+}
+
+async function loadFoot() {
+  if (footState.loading) return;
+  footState.loading = true;
+  footState.error = null;
+  try {
+    footState.data = await getJSON(`${SERVER_DATA}foot.json?t=${Date.now()}`);
+    try { localStorage.setItem(FOOT_KEY, JSON.stringify(footState.data)); } catch { /* plein */ }
+    // On oublie les absents et les cotes des matchs passés
+    const ids = new Set(footState.data.matches.map(m => m.id));
+    for (const box of [footMe.out, footMe.odds]) for (const k of Object.keys(box)) if (!ids.has(k.split(':')[0])) delete box[k];
+    saveFootMe();
+  } catch {
+    footState.data = footState.data || load(FOOT_KEY, null);
+    footState.error = footState.data ? 'Hors ligne' : "L'analyse foot n'est pas encore disponible. Réessaie dans quelques minutes.";
+  }
+  footState.loading = false;
+  if (state.view.name === 'foot') renderFootBody();
+}
+
+function renderFoot() {
+  app.innerHTML = `
+    <header class="bar">
+      <div class="brand">${ICON.ball}<span>Props <em>Live</em></span></div>
+      <div class="bar-actions">
+        <button class="icon-btn" data-act="foot-refresh" aria-label="Actualiser">${ICON.refresh}</button>
+        <button class="icon-btn" data-act="settings" aria-label="Réglages">${ICON.gear}</button>
+      </div>
+    </header>
+    ${tabsHTML('foot')}
+    <main id="foot" class="tips"></main>`;
+  $('#foot').addEventListener('input', onFootOdds);
+  renderFootBody();
+  loadFoot();
+}
+
+function renderFootBody() {
+  const el = $('#foot');
+  if (!el) return;
+  const d = footState.data;
+  if (!d) { el.innerHTML = `<div class="loading">${esc(footState.error || 'Chargement des matchs…')}</div>`; return; }
+  const list = d.matches.filter(m => m.t > Date.now() - 10 * 60e3); // un match commencé n'a plus d'intérêt avant-match
+  const when = new Date(d.at), at = `${kickoff(d.at).day} ${when.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
+  let html = `<div class="tips-head"><div><b>Tirs par équipe</b><small>Analyse du serveur : ${at} · ${list.length} match${list.length > 1 ? 's' : ''} à venir</small></div>
+      ${footState.error ? '<span class="tag warn">Hors ligne</span>' : ''}</div>
+    <div class="seg small foot-seg">${['so', 'sh'].map(s => `<button class="${footMe.stat === s ? 'on' : ''}" data-act="foot-stat" data-v="${s}">${s === 'so' ? 'Tirs cadrés' : 'Tirs'}</button>`).join('')}</div>`;
+  if (!list.length) html += '<div class="empty small"><p>Aucun match dans les 10 prochains jours.</p></div>';
+  let day = '', comp = '';
+  for (const m of list) {
+    const k = kickoff(m.t);
+    if (k.day !== day) { day = k.day; comp = ''; html += `<h2 class="foot-day">${esc(day)}</h2>`; }
+    if (m.c !== comp) { comp = m.c; html += `<h3 class="foot-comp">${esc(d.comps[comp] || comp)}</h3>`; }
+    html += footCard(m);
+  }
+  el.innerHTML = html + footFooter(d);
+}
+
+const footLogo = id => `<img class="foot-logo" src="https://a.espncdn.com/combiner/i?img=/i/teamlogos/soccer/500/${id}.png&w=64&h=64" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`;
+const footTeam = id => footState.data.teams[id] || { n: '?', s: '?' };
+
+function footCard(m) {
+  const mean = footMeans(m, footMe.stat), open = !!footState.open[m.id];
+  const row = (id, i) => `<span class="foot-row">${footLogo(id)}<b>${esc(footTeam(id).n)}</b><strong>${num1(mean[i])}</strong></span>`;
+  return `<article class="foot-card ${open ? 'open' : ''}" id="foot-${m.id}">
+    <button class="foot-head" data-act="foot-open" data-id="${m.id}" aria-expanded="${open}">
+      <span class="foot-time">${m.tbd ? 'Heure à confirmer' : kickoff(m.t).time}${m.big ? '<i>Choc</i>' : ''}</span>
+      <span class="foot-teams">${row(m.h, 0)}${row(m.a, 1)}</span>
+      <span class="foot-chev">${ICON.chev}</span>
+    </button>
+    ${open ? footDetail(m) : ''}
+  </article>`;
+}
+
+function footDetail(m) {
+  const stat = footMe.stat, mean = footMeans(m, stat), sel = footState.sel[m.id];
+  const block = who => {
+    const title = who === 2 ? 'Total du match' : footTeam(who ? m.a : m.h).n;
+    return `<div class="foot-block"><h4>${esc(title)}<small>${num1(mean[who])} ${FOOT_LABEL[stat]} attendus</small></h4>
+      <div class="foot-lines">${footLines(m, stat, who).map(l => {
+        const p = footProba(m, stat, who, l, 'over');
+        return `<button class="${sel && sel.who === who && sel.line === l ? 'on' : ''}" data-act="foot-line" data-id="${m.id}" data-who="${who}" data-line="${l}" style="--p:${Math.round(p * 100)}%"><b>+${fmt(l)}</b><span>${pct(p)}</span></button>`;
+      }).join('')}</div>
+      ${sel && sel.who === who ? footCheck(m, sel) : ''}</div>`;
+  };
+  const out = footMe.out[m.id] || [];
+  return `<div class="foot-body">${[0, 1, 2].map(block).join('')}
+    <div class="foot-out"><small>Un joueur clé est absent ?</small><div class="chips">${[m.h, m.a].map((id, i) => `<button class="chip ${out[i] ? 'on' : ''}" data-act="foot-out" data-id="${m.id}" data-i="${i}" aria-pressed="${!!out[i]}">${esc(footTeam(id).s)}</button>`).join('')}</div></div>
+    <ul class="pick-why">${footWhy(m).map(([t, x]) => `<li class="${t}">${x}</li>`).join('')}</ul>
+  </div>`;
+}
+
+const footOddsKey = (m, s) => `${m.id}:${footMe.stat}:${s.who}:${s.side}${s.line}`;
+function footCheck(m, s) {
+  const p = footProba(m, footMe.stat, s.who, s.line, s.side), saved = footMe.odds[footOddsKey(m, s)];
+  return `<div class="foot-check">
+    <div class="seg small">${[['over', 'Plus'], ['under', 'Moins']].map(([v, t]) => `<button class="${s.side === v ? 'on' : ''}" data-act="foot-side" data-id="${m.id}" data-v="${v}">${t} de ${fmt(s.line)}</button>`).join('')}</div>
+    <p><b>${pct(p)}</b> de chances · cote mini <b>${odd(FOOT_MARGIN / p)}</b></p>
+    <div class="odds-check"><label>Ta cote <input inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="${odd(FOOT_MARGIN / p)}" data-foot="${m.id}" value="${saved ? fmt(saved) : ''}"></label>
+      <span class="verdict">${footVerdict(p, saved)}</span></div>
+  </div>`;
+}
+function footVerdict(p, value) {
+  const o = parseOdds(value);
+  if (!o) return '<span class="v-hint">Entre la cote de ton bookmaker</span>';
+  const ev = Math.round((p * o - 1) * 100);
+  return o >= FOOT_MARGIN / p ? `<span class="v-ok">✅ Bonne cote : ${ev >= 0 ? '+' : ''}${ev} % selon l'analyse</span>`
+    : `<span class="v-ko">❌ Passe : il faut au moins ${odd(FOOT_MARGIN / p)}</span>`;
+}
+function onFootOdds(e) {
+  const input = e.target.closest('[data-foot]');
+  if (!input) return;
+  const m = footState.data.matches.find(x => x.id === input.dataset.foot), s = footState.sel[m.id], o = parseOdds(input.value);
+  if (o) footMe.odds[footOddsKey(m, s)] = o; else delete footMe.odds[footOddsKey(m, s)];
+  saveFootMe();
+  input.closest('.odds-check').querySelector('.verdict').innerHTML = footVerdict(footProba(m, footMe.stat, s.who, s.line, s.side), input.value);
+}
+
+// Repères du match. Seules les cotes entrent dans le calcul en plus des notes d'équipe ; le reste aide à se faire un avis.
+function footWhy(m) {
+  const H = esc(footTeam(m.h).s), A = esc(footTeam(m.a).s), out = [], j = footMe.stat === 'so' ? 1 : 0, lab = FOOT_LABEL[footMe.stat];
+  const nth = n => (n === 1 ? '1er' : `${n}e`), avg = v => num1(v);
+  const ZONE = ['haut', 'haut-milieu', 'bas-milieu', 'bas'];
+  if (m.rank) {
+    const gap = Math.abs(m.pts[0] - m.pts[1]);
+    out.push(['info', `<b>Classement</b> : ${H} ${nth(m.rank[0])}, ${A} ${nth(m.rank[1])} (${gap ? `${gap} point${gap > 1 ? 's' : ''} d'écart` : 'à égalité de points'})`]);
+  }
+  if (m.type) {
+    const top = m.rank[0] < m.rank[1] ? 0 : 1, v = m.type[footMe.stat], z = m.type.z;
+    out.push(['info', `<b>Affiches du même type</b> (${ZONE[z[top]]} contre ${ZONE[z[1 - top]]} de tableau) : ${avg(v[0])} ${lab} pour le mieux classé, ${avg(v[1])} pour l'autre (${m.type.n} matchs)`]);
+  }
+  if (m.last[0] && m.last[1]) out.push(['info', `<b>5 derniers matchs</b> : ${H} ${avg(m.last[0].f[j])} ${lab} et ${avg(m.last[0].a[j])} concédés, ${A} ${avg(m.last[1].f[j])} et ${avg(m.last[1].a[j])}`]);
+  if (m.h2h) out.push(['info', `<b>Confrontations directes</b> (${m.h2h.n}) : ${H} ${avg(m.h2h[footMe.stat][0])}, ${A} ${avg(m.h2h[footMe.stat][1])} ${lab} en moyenne`]);
+  if (m.rest[0] != null && m.rest[1] != null) {
+    const tired = m.rest.map(r => r <= 3);
+    out.push([tired[0] || tired[1] ? 'warn' : 'info', `<b>Repos</b> : ${H} ${m.rest[0]} j, ${A} ${m.rest[1]} j · ${m.load[0]} et ${m.load[1]} matchs sur 15 jours`]);
+  }
+  out.push(m.odds ? ['ok', 'Cotes du match prises en compte'] : ['info', 'Cotes du match pas encore disponibles : estimation un peu moins précise']);
+  return out;
+}
+
+function footFooter(d) {
+  const t = d.test?.so, l = d.live;
+  return `<details class="tips-method">
+      <summary>Comment sont calculés ces paliers ?</summary>
+      <p>Chaque équipe a une note d'attaque et une note de défense, corrigées après chaque match : les plus récents comptent plus, et le calcul tient compte de l'adversaire et du lieu. On y ajoute les tirs, les tirs cadrés, les buts et les cotes du match quand elles sont publiées, puis une loi de probabilité donne les chances de chaque palier.</p>
+      ${t ? `<p><b>Vérifié sur ${t.matches.toLocaleString('fr-FR')} matchs</b> des saisons 2025-26 et 2026-27, laissés de côté pendant l'apprentissage : les paliers de tirs cadrés annoncés à ${pct(t.said)} en moyenne sont passés ${pct(t.real)} du temps.</p>` : ''}
+      ${l?.matches >= 20 ? `<p><b>Depuis le lancement</b> (${l.matches} matchs) : annoncés à ${pct(l.said)}, passés ${pct(l.won)} du temps.</p>` : ''}
+      <p>Le classement, le repos, les confrontations directes et les chocs sont affichés pour t'aider, mais ils ne changent pas le pourcentage : testés sur les saisons passées, ils n'amélioraient pas la prévision, parce que les notes et les cotes en tiennent déjà compte. « Joueur clé absent » retire 8 % de tirs à l'équipe : c'est un réglage à la main, pas une mesure.</p>
+    </details>
+    <div class="tips-warn">
+      <p><b>Cote mini</b> = la cote en dessous de laquelle le pari ne vaut pas le coup, avec 5 % de sécurité. L'analyse n'a pas pu être comparée aux cotes de Betclic ou Winamax sur les tirs : commence avec de petites mises.</p>
+      <p>Vérifie la règle de ton bookmaker : le décompte officiel des tirs peut différer d'une source à l'autre.</p>
+      <p class="fine">Jouer comporte des risques : endettement, dépendance… Appelle le 09 74 75 13 13 (appel non surtaxé).</p>
+    </div>`;
+}
+
+function onFootAct(act, t) {
+  const id = t.dataset.id, y = window.scrollY;
+  if (act === 'foot-refresh') { t.classList.add('spin'); loadFoot().then(() => t.classList.remove('spin')); return; }
+  if (act === 'foot-stat') { footMe.stat = t.dataset.v; footState.sel = {}; saveFootMe(); }
+  else if (act === 'foot-open') { if (footState.open[id]) delete footState.open[id]; else footState.open[id] = true; }
+  else if (act === 'foot-line') {
+    const who = Number(t.dataset.who), line = Number(t.dataset.line), s = footState.sel[id];
+    if (s && s.who === who && s.line === line) delete footState.sel[id]; else footState.sel[id] = { who, line, side: s?.side || 'over' };
+  } else if (act === 'foot-side') footState.sel[id].side = t.dataset.v;
+  else if (act === 'foot-out') {
+    const o = footMe.out[id] ||= [false, false], i = Number(t.dataset.i);
+    o[i] = !o[i];
+    if (!o[0] && !o[1]) delete footMe.out[id];
+    saveFootMe();
+  }
+  if (id) { const m = footState.data.matches.find(x => x.id === id), el = $(`#foot-${id}`); if (m && el) { el.outerHTML = footCard(m); return; } }
+  renderFootBody();
+  window.scrollTo(0, y);
+}

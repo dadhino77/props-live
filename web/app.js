@@ -121,6 +121,7 @@ const ICON = {
   target: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="0.8"/></svg>',
   list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>',
   history: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3 4v4.5h4.5M12 7.5V12l3 2"/></svg>',
+  foot: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8l3.8 2.8-1.45 4.5h-4.7L8.2 10.8zM12 8V3M15.8 10.8l4.8-1.5M14.35 15.3l3 4M9.65 15.3l-3 4M8.2 10.8L3.4 9.3"/></svg>',
   chev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
   ticket: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2.5a2.5 2.5 0 0 0 0 5V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2.5a2.5 2.5 0 0 0 0-5z"/><path d="M9 9.5h6M9 14.5h4"/></svg>',
 };
@@ -129,6 +130,7 @@ const ICON = {
 const tabsHTML = active => `<nav class="tabs">
   <button class="${active === 'board' ? 'on' : ''}" data-act="tab-board">${ICON.list}Mes paris</button>
   <button class="${active === 'tips' ? 'on' : ''}" data-act="tab-tips">${ICON.target}Conseils</button>
+  <button class="${active === 'foot' ? 'on' : ''}" data-act="tab-foot">${ICON.foot}Foot</button>
   <button class="${active === 'history' ? 'on' : ''}" data-act="tab-history">${ICON.history}Historique</button>
 </nav>`;
 
@@ -692,6 +694,7 @@ function render() {
   else if (v === 'players') renderPlayers(state.view.gameId);
   else if (v === 'tips') renderTips();
   else if (v === 'history') renderHistory();
+  else if (v === 'foot') renderFoot();
   else renderBoard();
 }
 
@@ -1722,6 +1725,7 @@ app.addEventListener('click', async e => {
   else if (act === 'history-refresh') { tipsState.log = null; renderHistory(); }
   else if (act === 'goto-bet') goToBet(t.dataset.id);
   else if (act === 'tips-refresh') loadTips(true);
+  else if (act.startsWith('foot-')) onFootAct(act, t);
   else if (act === 'follow') followPick(Number(t.dataset.i), t.dataset.src || 'picks');
   else if (act === 'install' && installEvt) { installEvt.prompt(); installEvt = null; renderInstall(); }
   else if (act === 'widget') { try { ANDROID.pinWidget(); } catch { /* ignore */ } }
