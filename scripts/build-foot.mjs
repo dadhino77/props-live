@@ -2,17 +2,19 @@
 //  1. repart de l'historique du dépôt (foot-history.json) + des résultats déjà publiés (data/foot-results.json),
 //  2. ajoute les résultats récents et les matchs à venir (ESPN, peu d'appels et espacés),
 //  3. rejoue tout l'historique dans le moteur (foot-model.mjs) et prévoit les matchs des 10 prochains jours,
-//  4. écrit web/data/foot.json et web/data/foot-results.json.
-// Si ESPN refuse ou si la dernière analyse est récente, on republie la précédente telle quelle.
+//  4. fige chaque matin le top 10 des paliers du jour, puis le note une fois les matchs joués (data/foot-log.json),
+//  5. écrit web/data/foot.json, foot-results.json et foot-log.json.
+// Si ESPN refuse, si la dernière analyse est récente ou en cas d'erreur, on republie la précédente telle quelle.
+// Si les données déjà publiées sont illisibles, on s'arrête en erreur : mieux vaut ne rien publier que perdre le bilan.
 // Usage : node scripts/build-foot.mjs [--force]
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { COMPS, LEAGUES, UEFA, engine, usable, predict, predictGoals, scores, chance, seasonOf, over } from './foot-model.mjs';
+import { COMPS, LEAGUES, UEFA, engine, usable, predict, predictGoals, scores, chance, top10, settle, seasonOf, over } from './foot-model.mjs';
 
 const PAGES = 'https://dadhino77.github.io/props-live/';
 const OUT = 'web/data';
 const API = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 const CUPS = ['fra.coupe_de_france', 'eng.fa', 'eng.league_cup', 'ger.dfb_pokal', 'esp.copa_del_rey', 'ita.coppa_italia']; // pour le repos seulement
-const MODEL = 2;                 // à augmenter quand le calcul change, pour forcer une nouvelle analyse
+const MODEL = 3;                 // à augmenter quand le calcul change, pour forcer une nouvelle analyse
 const MIN_AGE = 2.5 * 3600e3;    // pas plus d'une analyse toutes les 2 h 30
 const AHEAD = 10 * 864e5;
 const PAUSE = 500;               // une demande à la fois, avec une pause
@@ -37,24 +39,35 @@ const DERBIES = new Set(`160-176 167-176 167-178 166-175 174-2502 160-6851 165-1
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const read = f => JSON.parse(readFileSync(new URL(f, import.meta.url), 'utf8'));
 async function published(path) {
-  try { const r = await fetch(`${PAGES}${path}?t=${now}`); return r.ok ? await r.json() : null; } catch { return null; }
+  for (let k = 0; k < 4; k++) {
+    if (k) await sleep(2000 * k);
+    try {
+      const r = await fetch(`${PAGES}${path}?t=${now}`, { signal: AbortSignal.timeout(15000) });
+      if (r.status === 404) return null; // jamais publié
+      if (r.ok) return await r.json();
+    } catch { /* on réessaie */ }
+  }
+  throw new Error(`${path} illisible sur le site publié`);
 }
-function publish(foot, results) {
+function publish(foot, results, log) {
   mkdirSync(OUT, { recursive: true });
   writeFileSync(`${OUT}/foot.json`, JSON.stringify(foot));
   writeFileSync(`${OUT}/foot-results.json`, JSON.stringify(results));
+  writeFileSync(`${OUT}/foot-log.json`, JSON.stringify(log || { days: {} }));
 }
 
 /* ---------------------------------------------------------------- ESPN */
-let calls = 0, refused = false;
+let calls = 0, refused = false, misses = 0;
 async function espn(path) {
   if (refused) return null;
   if (calls++) await sleep(PAUSE);
   try {
     const r = await fetch(`${API}/${path}`, { signal: AbortSignal.timeout(15000) });
     if (r.status === 403 || r.status === 429) { refused = true; console.log(`ESPN refuse (${r.status}) : on arrête les demandes`); return null; }
-    return r.ok ? await r.json() : null;
-  } catch { return null; }
+    if (r.ok) { const d = await r.json(); misses = 0; return d; }
+  } catch { /* réponse trop lente ou illisible */ }
+  if (++misses >= 4) { refused = true; console.log('ESPN ne répond plus : on arrête les demandes'); }
+  return null;
 }
 const american = v => { const n = typeof v === 'string' ? parseFloat(v.replace(/^EVEN$/i, '100')) : v; return !Number.isFinite(n) || Math.abs(n) < 100 ? null : n > 0 ? 1 + n / 100 : 1 + 100 / -n; };
 // Total de buts proposé à une autre ligne (2, 3, 3,5…) : on le ramène à l'équivalent « plus de 2,5 »
@@ -95,12 +108,19 @@ function months(from, to) { const out = []; const d = new Date(from); d.setUTCDa
 
 /* ---------------------------------------------------------------- départ */
 const seed = read('./foot-history.json'), params = read('./foot-params.json');
-const [oldFoot, oldRes] = await Promise.all([published('data/foot.json'), published('data/foot-results.json')]);
+const [oldFoot, oldRes, oldLog] = await Promise.all(['foot', 'foot-results', 'foot-log'].map(f => published(`data/${f}.json`)));
 if (oldFoot && oldRes && oldFoot.model === MODEL && now - oldFoot.at < MIN_AGE && !process.argv.includes('--force')) {
-  publish(oldFoot, oldRes);
+  publish(oldFoot, oldRes, oldLog);
   console.log(`Foot : analyse de ${new Date(oldFoot.at).toISOString()} encore fraîche, republiée`);
   process.exit(0);
 }
+try { await main(); } catch (e) {
+  if (!oldFoot || !oldRes) throw e;
+  publish(oldFoot, oldRes, oldLog);
+  console.log('Foot : erreur, analyse précédente republiée', e);
+}
+
+async function main() {
 const names = { ...seed.teams, ...(oldRes?.teams || {}) }, short = { ...(oldRes?.short || {}) };
 const keyOf = g => `${g.h}-${g.a}-${Math.round(g.t / 864e5 / 3)}`; // même affiche à quelques jours près = même match
 const games = new Map();
@@ -129,7 +149,7 @@ for (const c of [...COMPS, ...CUPS]) for (const m of span) {
     calendar.push(g);
     if (CUPS.includes(c)) continue;
     if (g.state === 'post' && g.t > from) {
-      const r = { t: g.t, c, h: g.h, a: g.a, n: g.n, g: g.g, ...(usable(g) ? { sh: g.sh, so: g.so } : {}) };
+      const r = { t: g.t, c, h: g.h, a: g.a, n: g.n, g: g.g, ...(usable(g) ? { sh: g.sh, so: g.so } : {}), ...(/AET|PEN/.test(g.sname) ? { x: 1 } : {}) }; // x : prolongation
       const p = pending[keyOf(g)], before = results[keyOf(g)]?.p;
       if (before) r.p = before; else if (p) r.p = { sh: p.sh, so: p.so, g: p.g };
       results[keyOf(g)] = r; put(r);
@@ -137,7 +157,7 @@ for (const c of [...COMPS, ...CUPS]) for (const m of span) {
   }
 }
 if (refused || !ok) {
-  if (oldFoot && oldRes) { publish(oldFoot, oldRes); console.log('Foot : analyse précédente republiée'); process.exit(0); }
+  if (oldFoot && oldRes) { publish(oldFoot, oldRes, oldLog); console.log('Foot : analyse précédente republiée'); return; }
   throw new Error('ESPN indisponible et aucune analyse précédente');
 }
 
@@ -207,14 +227,40 @@ for (const g of Object.values(results)) {
 }
 if (live.n) { live.said = +(live.said / live.n).toFixed(3); live.won = +(live.won / live.n).toFixed(3); }
 
+/* ---------------------------------------------------------------- top 10 du jour et bilan */
+const log = structuredClone(oldLog || { days: {} }), byDay = {};
+const paris = t => new Date(t).toLocaleString('sv-SE', { timeZone: 'Europe/Paris' }), dayOf = t => paris(t).slice(0, 10);
+const today = dayOf(now), morning = Number(paris(now).slice(11, 13)) >= 7;
+for (const m of matches) (byDay[dayOf(m.t)] ??= []).push(m);
+// Une liste déjà affichée ne bouge plus dès que son premier match a commencé
+for (const [day, d] of Object.entries(log.days)) if (!d.frozen) {
+  if (Math.min(...d.picks.map(x => x.t)) <= now) d.frozen = true;
+  else if (!byDay[day]) delete log.days[day]; // matchs déplacés à un autre jour
+}
+for (const [day, ms] of Object.entries(byDay)) {
+  if (log.days[day]?.frozen) continue;
+  const picks = top10(ms.filter(m => m.t > now), params).map(x => ({ k: keyOf(x.m), id: x.m.id, t: x.m.t, c: x.m.c, h: short[x.m.h] || names[x.m.h], a: short[x.m.a] || names[x.m.a], s: x.s, w: x.w, l: x.l, d: x.d, p: +x.p.toFixed(3) }));
+  if (picks.length) log.days[day] = { at: now, frozen: day === today && morning, picks };
+}
+let won = 0, lost = 0;
+for (const d of Object.values(log.days)) if (d.frozen) for (const x of d.picks) {
+  const r = results[x.k], s = r && !r.x ? settle(x, r) : null;
+  delete x.r; delete x.v;
+  if (s) { x.r = s.won ? 'won' : 'lost'; x.v = s.v; if (s.won) won++; else lost++; }
+  else if (r?.x || now > x.t + (r ? 2 : 4) * 864e5) x.r = 'void'; // prolongation, statistique jamais publiée ou match reporté
+}
+const top = Object.fromEntries(Object.entries(log.days).filter(([day]) => day >= today).sort());
+
 const shown = new Set(matches.flatMap(m => [m.h, m.a]));
 const foot = {
   model: MODEL, at: now, comps: Object.fromEntries([...LEAGUES, ...UEFA].map(c => [c, NAMES[c]])),
   teams: Object.fromEntries([...shown].map(id => [id, { n: names[id], s: short[id] || names[id] }])),
-  r: { sh: [params.sh.r, params.sh.rTotal], so: [params.so.r, params.so.rTotal] }, rho: params.g.rho, test: params.test, live, matches,
+  r: { sh: [params.sh.r, params.sh.rTotal], so: [params.so.r, params.so.rTotal] }, rho: params.g.rho, test: params.test, live, top, matches,
 };
 for (const m of matches) keep(now, m);
 for (const [k, p] of Object.entries(pending)) if (results[k]?.p || p.t < now - 4 * 864e5) delete pending[k]; // résultat enregistré, ou match reporté
 const upTo = Math.max(...list.filter(g => g.t <= now).map(g => g.t));
-publish(foot, { upTo, teams: Object.fromEntries(Object.entries(names).filter(([id]) => !seed.teams[id])), short, rows: results, pending });
+publish(foot, { upTo, teams: Object.fromEntries(Object.entries(names).filter(([id]) => !seed.teams[id])), short, rows: results, pending }, log);
 console.log(`Foot : ${calls} appels, ${Object.keys(results).length} résultats ajoutés, ${matches.length} matchs à venir (${matches.filter(m => m.odds).length} avec cotes), vérifiés depuis le lancement : ${live.matches}`);
+console.log(`Top 10 : ${Object.values(log.days).filter(d => d.frozen).length} jour(s) au bilan, ${won} ✓ / ${lost} ✗`);
+}

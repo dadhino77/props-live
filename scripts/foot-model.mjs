@@ -135,3 +135,38 @@ function lgamma(x) {
 }
 export const nbLog = (y, m, r) => lgamma(y + r) - lgamma(r) - lgamma(y + 1) + r * Math.log(r / (r + m)) + y * Math.log(m / (r + m));
 export function over(line, m, r) { let s = 0; for (let y = 0; y <= Math.floor(line); y++) s += Math.exp(nbLog(y, m, r)); return 1 - s; }
+
+/* Top 10 du jour : les paliers les plus probables dont la cote mini atteint au moins 1,20 */
+const MARGIN = 1.05, MIN_ODDS = 1.2, SIZE = 10;
+const GOALS = [[0.5, 1.5, 2.5, 3.5], [0.5, 1.5, 2.5, 3.5], [1.5, 2.5, 3.5, 4.5], [0.5]]; // domicile, extérieur, total, les deux marquent
+// Tous les paliers d'un match : { s: stat, w: qui (0 domicile, 1 extérieur, 2 total, 3 les deux), l: ligne, d: 'over' | 'under', p }
+export function paliers(m, params) {
+  const out = [], add = (s, w, l, p) => out.push({ s, w, l, d: 'over', p }, { s, w, l, d: 'under', p: 1 - p });
+  const grid = scores(m.g[0], m.g[1], params.g.rho);
+  GOALS.forEach((lines, w) => { for (const l of lines) add('g', w, l, chance(grid, (i, j) => [i, j, i + j, Math.min(i, j)][w] > l)); });
+  for (const s of ['so', 'sh']) for (const w of [0, 1, 2]) {
+    const mean = w === 2 ? m[s][0] + m[s][1] : m[s][w], step = s === 'sh' && w === 2 ? 2 : 1;
+    for (let i = -5; i <= 5; i++) { const l = Math.floor(mean) + 0.5 + i * step; if (l > 0) add(s, w, l, over(l, mean, w === 2 ? params[s].rTotal : params[s].r)); }
+  }
+  return out;
+}
+// Un palier par match d'abord ; s'il y a moins de 10 matchs, on complète avec une autre statistique du même match
+export function top10(matches, params) {
+  const best = [];
+  for (const m of matches) {
+    const by = {};
+    for (const x of paliers(m, params)) if (MARGIN / x.p >= MIN_ODDS && !(by[x.s]?.p >= x.p)) by[x.s] = x;
+    for (const x of Object.values(by)) best.push({ m, ...x });
+  }
+  best.sort((a, b) => b.p - a.p);
+  const first = [], rest = [], seen = new Set();
+  for (const x of best) if (seen.has(x.m)) rest.push(x); else { seen.add(x.m); first.push(x); }
+  return [...first, ...rest].slice(0, SIZE).sort((a, b) => b.p - a.p);
+}
+// Résultat d'un palier : valeur comptée et gagné / perdu ; null si la statistique manque
+export function settle(x, r) {
+  const v = r?.[x.s];
+  if (!v || v[0] == null || v[1] == null) return null;
+  const n = [v[0], v[1], v[0] + v[1], Math.min(v[0], v[1])][x.w];
+  return { v: x.w === 3 ? v : n, won: x.d === 'over' ? n > x.l : n < x.l };
+}

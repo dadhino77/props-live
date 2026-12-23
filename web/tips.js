@@ -616,6 +616,8 @@ async function settlePendingLocally() {
   return n;
 }
 
+const histSeg = () => `<div class="seg small">${[['nba', 'NBA'], ['foot', 'Foot']].map(([v, t]) => `<button class="${footMe.hist === v ? 'on' : ''}" data-act="foot-hist" data-v="${v}">${t}</button>`).join('')}</div>`;
+
 function renderHistory() {
   app.innerHTML = `
     <header class="bar">
@@ -626,7 +628,9 @@ function renderHistory() {
       </div>
     </header>
     ${tabsHTML('history')}
+    <div class="hist-tabs">${histSeg()}</div>
     <main id="history" class="tips"></main>`;
+  if (footMe.hist === 'foot') { renderFootHistory(); loadFootLog(); return; }
   if (tipsState.log) renderHistoryBody();
   else $('#history').innerHTML = `<div class="loading">Chargement de l'historique…</div>`;
   tipsState.localSettled = 0;
@@ -646,7 +650,7 @@ function boxLine(e) {
 
 function renderHistoryBody() {
   const el = $('#history');
-  if (!el) return;
+  if (!el || footMe.hist === 'foot') return;
   const r = recordStats(tipsState.log || {}, myOdds());
   const sc = selfCorrection(tipsState.log || {});
   if (!r.all.length) {
@@ -975,8 +979,9 @@ const FOOT_MARGIN = 1.05;            // sécurité de 5 % sur la cote mini
 const FOOT_LABEL = { g: 'buts', so: 'tirs cadrés', sh: 'tirs' };
 const FOOT_GOALS = [[0.5, 1.5, 2.5, 3.5], [0.5, 1.5, 2.5, 3.5], [1.5, 2.5, 3.5, 4.5], [0.5]]; // paliers de buts : domicile, extérieur, total, les deux équipes marquent
 const FOOT_PAGE = 10;                // nombre de lignes affichées d'un coup dans « Plus probables »
-const footMe = { stat: 'so', view: 'top', min: 1.2, out: {}, odds: {}, ...load(FOOT_ME_KEY, {}) };
-const footState = { data: null, error: null, loading: false, open: {}, sel: {}, day: null, comp: 'all', shown: FOOT_PAGE };
+const FOOT_LOG_KEY = 'pl.footlog.v1'; // copie du bilan foot (hors ligne)
+const footMe = { top: true, hist: 'nba', stat: 'so', view: 'top', min: 1.2, out: {}, odds: {}, ...load(FOOT_ME_KEY, {}) };
+const footState = { data: null, error: null, loading: false, open: {}, sel: {}, day: null, comp: 'all', shown: FOOT_PAGE, log: null, logError: null, histDays: 10 };
 const saveFootMe = () => { try { localStorage.setItem(FOOT_ME_KEY, JSON.stringify(footMe)); } catch { /* plein */ } };
 
 function lgam(x) {
@@ -1017,9 +1022,9 @@ const footProba = (m, stat, who, line, side) => {
   return side === 'under' ? 1 - p : p;
 };
 // Nom du pari : « Plus de 1,5 buts · Lens », « Les deux équipes marquent : non »
-function footName(m, stat, { who, line, side }) {
+function footName(stat, { who, line, side }, home, away) {
   if (who === 3) return `Les deux équipes marquent : ${side === 'over' ? 'oui' : 'non'}`;
-  return `${side === 'over' ? 'Plus' : 'Moins'} de ${fmt(line)} ${FOOT_LABEL[stat]}${who === 2 ? '' : ` · ${esc(footTeam(who ? m.a : m.h).s)}`}`;
+  return `${side === 'over' ? 'Plus' : 'Moins'} de ${fmt(line)} ${FOOT_LABEL[stat]}${who === 2 ? '' : ` · ${esc(who ? away : home)}`}`;
 }
 // Paliers utiles : ceux qui ont entre 10 et 92 % de chances, 6 au maximum, centrés sur l'attendu
 function footLines(m, stat, who) {
@@ -1081,7 +1086,8 @@ function renderFootBody() {
   const when = new Date(d.at), at = `${kickoff(d.at).day} ${when.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
   let html = `<div class="tips-head"><div><b>Buts et tirs par équipe</b><small>Analyse du serveur : ${at} · ${coming.length} match${coming.length > 1 ? 's' : ''} à venir</small></div>
       ${footState.error ? '<span class="tag warn">Hors ligne</span>' : ''}</div>
-    <div class="seg small foot-seg">${[['g', 'Buts'], ['so', 'Tirs cadrés'], ['sh', 'Tirs']].map(([s, t]) => `<button class="${footMe.stat === s ? 'on' : ''}" data-act="foot-stat" data-v="${s}">${t}</button>`).join('')}</div>`;
+    <div class="seg small foot-seg">${[['top', 'Top 10'], ['g', 'Buts'], ['so', 'Tirs cadrés'], ['sh', 'Tirs']].map(([s, t]) => `<button class="${(footMe.top ? 'top' : footMe.stat) === s ? 'on' : ''}" data-act="foot-stat" data-v="${s}">${t}</button>`).join('')}</div>`;
+  if (footMe.top) { paintFoot(el, html + footTen(d, chip) + footFooter(d)); return; }
   if (coming.length) html += `<div class="foot-chips" data-row="day">${days.map(x => chip('foot-day', x, footState.day === x, x)).join('')}${days.length > 1 ? chip('foot-day', 'all', footState.day === 'all', 'Tous') : ''}</div>
     ${comps.length > 1 ? `<div class="foot-chips" data-row="comp">${chip('foot-comp', 'all', footState.comp === 'all', 'Tous les championnats')}${comps.map(c => chip('foot-comp', c, footState.comp === c, d.comps[c] || c)).join('')}</div>` : ''}
     <div class="seg small foot-seg">${[['top', 'Plus probables'], ['list', `Par match (${list.length})`]].map(([v, t]) => `<button class="${footMe.view === v ? 'on' : ''}" data-act="foot-view" data-v="${v}">${t}</button>`).join('')}</div>`;
@@ -1104,6 +1110,92 @@ function paintFoot(el, html) {
   el.querySelectorAll('.foot-chips').forEach(r => { r.scrollLeft = at[r.dataset.row] || 0; });
 }
 
+// Une ligne de palier : touchée, elle ouvre le match avec ce palier déjà choisi
+function footRow({ m, stat, who, line, side, p }, i, withDay) {
+  const H = footTeam(m.h).s, A = footTeam(m.a).s, k = kickoff(m.t);
+  return `<button class="foot-pick" data-act="foot-goto" data-id="${m.id}" data-stat="${stat}" data-who="${who}" data-line="${line}" data-side="${side}">
+      <span class="pick-rank">${i + 1}</span>
+      <span class="foot-pick-txt"><b>${footName(stat, { who, line, side }, H, A)}</b>
+        <small>${esc(H)} – ${esc(A)} · ${withDay ? `${k.day} ` : ''}${m.tbd ? 'heure à confirmer' : k.time}</small></span>
+      <span class="foot-pick-p"><b>${pct(p)}</b><small>mini ${odd(FOOT_MARGIN / p)}</small></span>
+    </button>`;
+}
+
+// « Top 10 » : la liste du serveur, celle qui est notée dans l'Historique
+function footTen(d, chip) {
+  const days = Object.keys(d.top || {}).map(k => {
+    const x = d.top[k];
+    return { label: kickoff(x.picks[0].t).day, frozen: x.frozen, rows: x.picks.map(q => ({ q, m: d.matches.find(m => m.id === q.id) })).filter(({ q, m }) => m && q.t > Date.now() - 10 * 60e3) };
+  }).filter(x => x.rows.length);
+  if (!days.length) return '<div class="empty small"><p>Pas de match dans les prochains jours. Le bilan des jours passés est dans l\'onglet Historique.</p></div>';
+  const cur = days.find(x => x.label === footState.day) || days[0];
+  return `<div class="foot-chips" data-row="day">${days.map(x => chip('foot-day', x.label, x === cur, x.label)).join('')}</div>
+    <div class="foot-top foot-ten">${cur.rows.map(({ q, m }, i) => footRow({ m, stat: q.s, who: q.w, line: q.l, side: q.d, p: q.p }, i, false)).join('')}</div>
+    <p class="foot-note">${cur.frozen ? 'Liste définitive : c\'est elle qui compte pour le bilan.' : 'Liste provisoire : elle peut encore changer avec les cotes, puis elle est figée le matin des matchs.'} Un palier par match d'abord, buts et tirs mélangés, avec une cote mini d'au moins 1,20.</p>
+    <button class="record-mini" data-act="foot-record"><span>${ICON.history}</span><div><b>Bilan du top 10</b><small>Les paliers réussis et ratés, jour par jour</small></div><i>›</i></button>`;
+}
+
+/* ---- bilan foot dans l'onglet Historique */
+async function loadFootLog() {
+  try {
+    footState.log = await getJSON(`${SERVER_DATA}foot-log.json?t=${Date.now()}`);
+    footState.logError = null;
+    try { localStorage.setItem(FOOT_LOG_KEY, JSON.stringify(footState.log)); } catch { /* plein */ }
+  } catch {
+    footState.log = footState.log || load(FOOT_LOG_KEY, null);
+    footState.logError = footState.log ? 'Hors ligne : dernier bilan enregistré sur ton téléphone.' : 'Bilan foot indisponible pour le moment. Vérifie ta connexion.';
+  }
+  if (state.view.name === 'history') renderFootHistory();
+}
+
+function renderFootHistory() {
+  const el = $('#history');
+  if (!el || footMe.hist !== 'foot') return;
+  const log = footState.log;
+  if (!log) { el.innerHTML = `<div class="loading">${esc(footState.logError || "Chargement de l'historique…")}</div>`; return; }
+  const days = Object.entries(log.days).filter(([, d]) => d.frozen).sort((a, b) => (a[0] < b[0] ? 1 : -1));
+  if (!days.length) {
+    const next = Object.keys(log.days).sort()[0];
+    el.innerHTML = `<div class="empty small"><h2>Pas encore de bilan foot</h2><p>Le matin de chaque jour de match, le serveur enregistre son top 10, puis note chaque palier une fois les matchs finis.${next ? ` Premier top 10 : ${shortDay(next)}.` : ''}</p></div>`;
+    return;
+  }
+  const all = days.flatMap(([, d]) => d.picks), sum = list => {
+    const done = list.filter(x => x.r === 'won' || x.r === 'lost'), won = done.filter(x => x.r === 'won').length;
+    return { n: done.length, won, lost: done.length - won, said: done.length ? done.reduce((s, x) => s + x.p, 0) / done.length : 0, pending: list.filter(x => !x.r).length, voids: list.filter(x => x.r === 'void').length };
+  };
+  const t = sum(all), hit = t.n ? t.won / t.n : 0;
+  const verdict = t.n < 100 ? 'Encore trop tôt pour juger : il faut au moins une centaine de paliers vérifiés.'
+    : hit >= t.said - 0.04 ? 'La réussite colle aux probabilités annoncées.' : 'La réussite est en dessous des probabilités annoncées : prudence.';
+  const kinds = ['g', 'so', 'sh'].map(s => ({ s, ...sum(all.filter(x => x.s === s)) })).filter(x => x.n);
+  const icon = { won: '✓', lost: '✗', void: '–' };
+  const value = x => (x.r === 'void' ? 'annulé' : !x.r ? 'en attente' : x.w === 3 ? `score ${x.v[0]}–${x.v[1]}` : `${x.v} ${x.v > 1 ? FOOT_LABEL[x.s] : FOOT_LABEL[x.s].replace(/s\b/g, '')}`);
+  el.innerHTML = `<section class="record">
+      <div class="rec-top"><b>Bilan du top 10 foot</b><small>depuis le ${shortDay(days[days.length - 1][0])}</small></div>
+      ${t.n ? `<div class="rec-kpis">
+        <div><small>Validés</small><b class="pos">${t.won}</b><span>sur ${t.n} vérifiés</span></div>
+        <div><small>Réussite</small><b>${pct(hit)}</b><span>attendu ${pct(t.said)}</span></div>
+        <div><small>Cote à dépasser</small><b>${hit ? odd(1 / hit) : '–'}</b><span>pour être gagnant</span></div>
+      </div>
+      <p class="rec-verdict">${kinds.map(k => `${{ g: 'Buts', so: 'Tirs cadrés', sh: 'Tirs' }[k.s]} : <b>${k.won}/${k.n}</b>`).join(' · ')}</p>
+      <p class="rec-verdict">${verdict}</p>` : `<p class="rec-verdict">${t.pending} palier${t.pending > 1 ? 's' : ''} en attente du résultat des matchs.</p>`}
+      ${footState.logError ? `<p class="rec-verdict">${esc(footState.logError)}</p>` : ''}
+    </section>
+    <h3 class="hist-title">Jour par jour</h3>
+    ${days.slice(0, footState.histDays).map(([day, d], i) => {
+      const s = sum(d.picks);
+      return `<details class="hist-day" ${i < 2 ? 'open' : ''}>
+        <summary><div class="hist-when"><b>${shortDay(day)}</b><small>${d.picks.length} palier${d.picks.length > 1 ? 's' : ''}${s.n ? ` · réussite ${pct(s.won / s.n)} (attendu ${pct(s.said)})` : ''}</small></div>
+          <div class="hist-score">${s.n ? `<span class="pos">${s.won} ✓</span><span class="neg">${s.lost} ✗</span>` : ''}${s.voids ? `<span class="muted">${s.voids} –</span>` : ''}${s.pending ? `<span class="muted">⏳ ${s.pending}</span>` : ''}</div></summary>
+        ${s.n ? `<div class="hist-bar"><i class="w" style="flex:${s.won}"></i><i class="l" style="flex:${s.lost}"></i></div>` : ''}
+        ${d.picks.map(x => `<div class="rec-row foot ${x.r || 'pending'}"><span class="rec-ico">${x.r ? icon[x.r] : '⏳'}</span>
+          <span class="rec-name">${footName(x.s, { who: x.w, line: x.l, side: x.d }, x.h, x.a)}<small>${esc(x.h)} – ${esc(x.a)} · ${pct(x.p)}</small></span>
+          <span class="rec-res">${value(x)}</span></div>`).join('')}
+      </details>`;
+    }).join('')}
+    ${days.length > footState.histDays ? '<button class="btn ghost block small" data-act="foot-hist-more">Voir les jours précédents</button>' : ''}
+    <p class="fine hist-note">La liste est figée le matin des matchs et n'est plus modifiée ensuite. « Annulé » : match reporté, prolongation ou statistique non publiée. « Cote à dépasser » : la cote moyenne qu'il aurait fallu obtenir pour être gagnant avec cette réussite.</p>`;
+}
+
 // « Plus probables » : pour chaque match, le palier qui a le plus de chances parmi ceux dont la cote mini atteint le seuil choisi
 function footTop(list) {
   const stat = footMe.stat, top = [];
@@ -1116,12 +1208,7 @@ function footTop(list) {
     if (best) top.push(best);
   }
   top.sort((a, b) => b.p - a.p);
-  const row = ({ m, who, line, side, p }, i) => `<button class="foot-pick" data-act="foot-goto" data-id="${m.id}" data-who="${who}" data-line="${line}" data-side="${side}">
-      <span class="pick-rank">${i + 1}</span>
-      <span class="foot-pick-txt"><b>${footName(m, stat, { who, line, side })}</b>
-        <small>${esc(footTeam(m.h).s)} – ${esc(footTeam(m.a).s)} · ${footState.day === 'all' ? `${kickoff(m.t).day} ` : ''}${m.tbd ? 'heure à confirmer' : kickoff(m.t).time}</small></span>
-      <span class="foot-pick-p"><b>${pct(p)}</b><small>mini ${odd(FOOT_MARGIN / p)}</small></span>
-    </button>`;
+  const row = (x, i) => footRow({ ...x, stat }, i, footState.day === 'all');
   const more = top.length - footState.shown;
   return `<div class="foot-min"><small>Cote d'au moins</small><div class="chips">${[1.2, 1.4, 1.6, 1.8].map(v => `<button class="chip ${footMe.min === v ? 'on' : ''}" data-act="foot-min" data-v="${v}" aria-pressed="${footMe.min === v}">${odd(v)}</button>`).join('')}</div></div>
     ${top.length ? `<div class="foot-top">${top.slice(0, footState.shown).map(row).join('')}</div>` : '<div class="empty small"><p>Aucun palier à ce niveau de cote. Choisis une cote plus basse.</p></div>'}
@@ -1226,6 +1313,7 @@ function footFooter(d) {
       ${footMe.stat === 'g' ? "<p><b>Buts :</b> sur le total du match, les cotes des bookmakers sont déjà plus précises que nos notes. Le total est donc calé dessus quand elles existent. Les pourcentages sont fiables, mais une vraie bonne cote sera rare.</p>" : ''}
       ${t ? `<p><b>Vérifié sur ${t.matches.toLocaleString('fr-FR')} matchs</b> des saisons 2025-26 et 2026-27, laissés de côté pendant l'apprentissage : les paliers de ${FOOT_LABEL[footMe.stat]} annoncés à ${pct(t.said)} en moyenne sont passés ${pct(t.real)} du temps.</p>` : ''}
       ${l?.matches >= 20 ? `<p><b>Depuis le lancement</b> (${l.matches} matchs) : annoncés à ${pct(l.said)}, passés ${pct(l.won)} du temps.</p>` : ''}
+      ${d.test?.top ? `<p><b>Top 10 du jour :</b> refait sur ${d.test.top.days} jours de matchs passés, il était annoncé à ${pct(d.test.top.said)} et passait ${pct(d.test.top.real)} du temps, soit un peu plus de 8 paliers sur 10.</p>` : ''}
       <p>Le classement, le repos, les confrontations directes et les chocs sont affichés pour t'aider, mais ils ne changent pas le pourcentage : testés sur les saisons passées, ils n'amélioraient pas la prévision, parce que les notes et les cotes en tiennent déjà compte. « Joueur clé absent » retire 8 % de buts et de tirs à l'équipe : c'est un réglage à la main, pas une mesure.</p>
     </details>
     <div class="tips-warn">
@@ -1238,13 +1326,21 @@ function footFooter(d) {
 function onFootAct(act, t) {
   const id = t.dataset.id, y = window.scrollY;
   if (act === 'foot-refresh') { t.classList.add('spin'); loadFoot().then(() => t.classList.remove('spin')); return; }
-  if (act === 'foot-stat') { footMe.stat = t.dataset.v; footState.sel = {}; saveFootMe(); }
+  if (act === 'foot-hist') { footMe.hist = t.dataset.v; saveFootMe(); renderHistory(); return; }
+  if (act === 'foot-hist-more') { footState.histDays += 20; renderFootHistory(); return; }
+  if (act === 'foot-record') { footMe.hist = 'foot'; saveFootMe(); switchTab('history'); return; }
+  if (act === 'foot-stat') { footMe.top = t.dataset.v === 'top'; if (!footMe.top) footMe.stat = t.dataset.v; footState.sel = {}; footState.shown = FOOT_PAGE; saveFootMe(); }
   else if (act === 'foot-view') { footMe.view = t.dataset.v; saveFootMe(); }
   else if (act === 'foot-min') { footMe.min = Number(t.dataset.v); footState.shown = FOOT_PAGE; saveFootMe(); }
   else if (act === 'foot-day' || act === 'foot-comp') { footState[act.slice(5)] = t.dataset.v; footState.shown = FOOT_PAGE; }
   else if (act === 'foot-more') footState.shown += FOOT_PAGE;
   else if (act === 'foot-goto') { // depuis « Plus probables » : ouvre le match, palier déjà choisi
+    footMe.top = false;
+    footMe.stat = t.dataset.stat;
     footMe.view = 'list';
+    const g = footState.data.matches.find(x => x.id === id);
+    if (footState.day !== 'all') footState.day = kickoff(g.t).day;
+    if (footState.comp !== g.c) footState.comp = 'all';
     footState.open[id] = true;
     footState.sel[id] = { who: Number(t.dataset.who), line: Number(t.dataset.line), side: t.dataset.side };
     saveFootMe();
